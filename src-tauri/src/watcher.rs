@@ -135,14 +135,23 @@ impl WatchManager {
                         "watch worker ({}): 第 {} 次重建，等待 {:?}",
                         sid_worker, retry, delay
                     );
-                    std::thread::sleep(delay);
-                    if let Ok(svc) = crate::db::get_service(&sid_worker) {
-                        if svc.auto_restart {
-                            let app_rebuild = app_worker.clone();
-                            let _ = get_watch_manager().watch(app_rebuild, svc);
-                            log::info!("watch worker 已重建: {}", sid_worker);
+                    // 关键：不能在 worker 线程内直接调用 watch()——watch() 首先
+                    // unwatch()，而 unwatch() 会 join 当前 worker 自身，造成自 join 死锁/失败。
+                    // 改为投递到独立线程，待旧 worker 返回后由新线程完成重建。
+                    let app_rebuild = app_worker.clone();
+                    let sid_rebuild = sid_worker.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        if let Ok(svc) = crate::db::get_service(&sid_rebuild) {
+                            if svc.auto_restart {
+                                // 仅当该服务当前没有活跃 watcher 时才重建
+                                if !get_watch_manager().has_watcher(&sid_rebuild) {
+                                    let _ = get_watch_manager().watch(app_rebuild, svc);
+                                    log::info!("watch worker 已重建: {}", sid_rebuild);
+                                }
+                            }
                         }
-                    }
+                    });
                     }
                 }
             })
@@ -170,6 +179,14 @@ impl WatchManager {
         watcher
             .watch(&src_main, RecursiveMode::Recursive)
             .map_err(|e| crate::error::AppError::Other(format!("监听失败: {}", e)))?;
+        // 同时监听 pom.xml：依赖/插件变更同样需要触发「重新解析 classpath + 重启」，
+        // 否则用户改完依赖后仍跑旧 classpath（is_module_up_to_date 依赖脏标记）。
+        let pom_path = PathBuf::from(&service.working_dir).join("pom.xml");
+        if pom_path.exists() {
+            if let Err(e) = watcher.watch(&pom_path, RecursiveMode::NonRecursive) {
+                log::warn!("监听 pom.xml 失败({}): {e}", pom_path.display());
+            }
+        }
 
         self.watchers.lock().insert(
             sid_for_map,
@@ -184,6 +201,11 @@ impl WatchManager {
         // unwatch 时 drop WatchState → drop watcher → channel 关闭 + cancel 置 true → worker 退出。
         let _ = tx;
         Ok(())
+    }
+
+    /// 该服务当前是否有活跃 watcher。
+    pub fn has_watcher(&self, service_id: &str) -> bool {
+        self.watchers.lock().contains_key(service_id)
     }
 
     pub fn unwatch(&self, service_id: &str) {

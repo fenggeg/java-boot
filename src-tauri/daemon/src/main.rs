@@ -5,6 +5,7 @@
 //! - 生命周期：随用拉起、空闲自杀（见 `server::spawn_idle_watchdog`）
 
 mod app;
+mod auth;
 mod error;
 mod job;
 mod log_pipe;

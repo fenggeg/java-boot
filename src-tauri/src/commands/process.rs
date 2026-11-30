@@ -106,3 +106,9 @@ pub fn refresh_port_conflicts(app: AppHandle) {
     process::get_manager().refresh_port_conflicts(&app);
 }
 
+/// 查询服务最近一次启动的阶段耗时瀑布（构建/类路径/进程启动/就绪）
+#[tauri::command]
+pub fn get_startup_waterfall(id: String) -> Vec<process::waterfall::PhaseTiming> {
+    process::waterfall::get(&id)
+}
+

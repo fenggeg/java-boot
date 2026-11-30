@@ -1,8 +1,10 @@
 import {App, Button, Divider, Drawer, Form, InputNumber, Switch, Typography} from "antd";
-import {Settings} from "./Icons";
+import {open as openDialog, save as saveDialog} from "@tauri-apps/plugin-dialog";
+import {Activity, Download, Settings, Upload} from "./Icons";
 import {useStore} from "../store";
 import type {AppConfig} from "../types";
 import {useEffect, useRef, useState} from "react";
+import * as api from "../api";
 import {clearRunData, getRunDataUsage, toErrMsg, type RunDataResult } from "../api";
 
 const { Text } = Typography;
@@ -15,7 +17,8 @@ interface Props {
 export default function SettingsDrawer({ open, onClose }: Props) {
   const config = useStore((s) => s.config);
   const updateConfig = useStore((s) => s.updateConfig);
-  const { message } = App.useApp();
+  const refreshServices = useStore((s) => s.refreshServices);
+  const { message, modal } = App.useApp();
   const [local, setLocal] = useState<AppConfig>(config);
 
   // 最近一次渲染的 local，供 save 在连续输入时合并增量，避免闭包陈旧值
@@ -28,6 +31,11 @@ export default function SettingsDrawer({ open, onClose }: Props) {
   // 运行数据占用展示与清除
   const [runData, setRunData] = useState<RunDataResult | null>(null);
   const [clearing, setClearing] = useState(false);
+
+  // 开机自启（注册表）与导入导出状态
+  const [autostart, setAutostart] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [ioBusy, setIoBusy] = useState(false);
 
   useEffect(() => {
     setLocal(config);
@@ -76,13 +84,108 @@ export default function SettingsDrawer({ open, onClose }: Props) {
     onClose();
   };
 
-  // 打开设置抽屉时拉取运行数据占用
+  // 打开设置抽屉时拉取运行数据占用 + 开机自启状态
   useEffect(() => {
     if (!open) return;
     getRunDataUsage()
       .then(setRunData)
       .catch(() => setRunData(null));
+    api
+      .getAutostart()
+      .then(setAutostart)
+      .catch(() => setAutostart(false));
   }, [open]);
+
+  const toggleAutostart = async (enabled: boolean) => {
+    setAutoBusy(true);
+    try {
+      await api.setAutostart(enabled);
+      setAutostart(enabled);
+      message.success(enabled ? "已开启开机自启" : "已关闭开机自启");
+    } catch (e) {
+      message.error(`设置开机自启失败: ${toErrMsg(e)}`);
+    } finally {
+      setAutoBusy(false);
+    }
+  };
+
+  const handleExportConfig = async () => {
+    const path = await saveDialog({
+      title: "导出配置",
+      defaultPath: "javaboot-config.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!path) return;
+    setIoBusy(true);
+    try {
+      await api.exportConfig(path);
+      message.success(`配置已导出到 ${path}`);
+    } catch (e) {
+      message.error(`导出配置失败: ${toErrMsg(e)}`);
+    } finally {
+      setIoBusy(false);
+    }
+  };
+
+  const handleImportConfig = (mode: "merge" | "replace") => {
+    modal.confirm({
+      title: mode === "replace" ? "覆盖导入配置？" : "合并导入配置？",
+      content:
+        mode === "replace"
+          ? "将清空当前全部项目/服务后，按导入文件重建（不可恢复）。"
+          : "按「项目根路径 + 服务名」匹配：已存在的服务更新配置，不存在的新建。",
+      okText: "选择文件",
+      cancelText: "取消",
+      okButtonProps: mode === "replace" ? { danger: true } : undefined,
+      onOk: async () => {
+        const path = await openDialog({
+          title: "导入配置",
+          multiple: false,
+          directory: false,
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        });
+        if (!path || typeof path !== "string") return;
+        setIoBusy(true);
+        try {
+          const report = await api.importConfig(path, mode);
+          const summary = [
+            `新建项目 ${report.projectsCreated}`,
+            `新建服务 ${report.servicesCreated}`,
+            `更新服务 ${report.servicesUpdated}`,
+            `跳过 ${report.servicesSkipped}`,
+          ].join("，");
+          message.success(`导入完成：${summary}`);
+          // 导入可能新建项目/服务，刷新全局列表
+          await refreshServices();
+        } catch (e) {
+          message.error(`导入配置失败: ${toErrMsg(e)}`);
+        } finally {
+          setIoBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleExportDiagnostics = async () => {
+    const path = await saveDialog({
+      title: "导出诊断包",
+      defaultPath: `javaboot-diagnostics-${new Date()
+        .toISOString()
+        .slice(0, 19)
+        .replace(/[:T]/g, "")}.json`,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!path) return;
+    setIoBusy(true);
+    try {
+      await api.exportDiagnostics(path);
+      message.success(`诊断包已导出到 ${path}`);
+    } catch (e) {
+      message.error(`导出诊断包失败: ${toErrMsg(e)}`);
+    } finally {
+      setIoBusy(false);
+    }
+  };
 
   const refreshRunData = async () => {
     try {
@@ -249,6 +352,76 @@ export default function SettingsDrawer({ open, onClose }: Props) {
             checked={local.stop_all_on_exit}
             onChange={(v) => save({ stop_all_on_exit: v })}
           />
+        </Form.Item>
+        <Form.Item
+          label="关闭窗口时最小化到托盘"
+          tooltip="开启后点窗口关闭按钮不退出，仅隐藏到系统托盘（托盘菜单可退出或恢复窗口）"
+        >
+          <Switch
+            checked={local.close_to_tray}
+            onChange={(v) => save({ close_to_tray: v })}
+          />
+        </Form.Item>
+
+        <Divider orientation="left">通用</Divider>
+        <Form.Item
+          label="开机自启"
+          tooltip="注册到当前用户启动项（HKCU Run），开机后自动启动 JavaBoot"
+        >
+          <Switch
+            checked={autostart}
+            loading={autoBusy}
+            onChange={toggleAutostart}
+          />
+        </Form.Item>
+
+        <Divider orientation="left">配置</Divider>
+        <Form.Item
+          label="导入 / 导出"
+          tooltip="把项目 + 服务 + 依赖关系打包成单文件 JSON，便于换机迁移；导出时敏感环境变量脱敏为 ******"
+        >
+          <Button
+            size="small"
+            icon={<Upload size={12} />}
+            loading={ioBusy}
+            onClick={handleExportConfig}
+            style={{ marginRight: 8 }}
+          >
+            导出
+          </Button>
+          <Button
+            size="small"
+            icon={<Download size={12} />}
+            loading={ioBusy}
+            onClick={() => handleImportConfig("merge")}
+            style={{ marginRight: 8 }}
+          >
+            合并导入
+          </Button>
+          <Button
+            size="small"
+            danger
+            icon={<Download size={12} />}
+            loading={ioBusy}
+            onClick={() => handleImportConfig("replace")}
+          >
+            覆盖导入
+          </Button>
+        </Form.Item>
+
+        <Divider orientation="left">诊断</Divider>
+        <Form.Item
+          label="诊断包"
+          tooltip="导出环境、配置、运行态与最近日志的单文件 JSON，便于排障（不含明文密码）"
+        >
+          <Button
+            size="small"
+            icon={<Activity size={12} />}
+            loading={ioBusy}
+            onClick={handleExportDiagnostics}
+          >
+            导出诊断包
+          </Button>
         </Form.Item>
       </Form>
     </Drawer>

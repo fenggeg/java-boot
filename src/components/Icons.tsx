@@ -418,6 +418,47 @@ export function Copy({ size, ...rest }: IconProps) {
   );
 }
 
+/** 心电/活动波形：JVM 诊断 */
+export function Activity({ size, ...rest }: IconProps) {
+  return (
+    <Svg size={size} {...rest}>
+      <polyline points="3 12 7 12 10 5 14 19 17 12 21 12" />
+    </Svg>
+  );
+}
+
+/** 三节点拓扑：依赖拓扑图 / 端口 */
+export function Network({ size, ...rest }: IconProps) {
+  return (
+    <Svg size={size} {...rest}>
+      <rect x="9" y="2.5" width="6" height="6" rx="1.4" />
+      <rect x="2.5" y="15.5" width="6" height="6" rx="1.4" />
+      <rect x="15.5" y="15.5" width="6" height="6" rx="1.4" />
+      <path d="M12 8.5 V12.5 M5.5 15.5 V12.5 H18.5 V15.5" />
+    </Svg>
+  );
+}
+
+/** 上传箭头：配置导出 */
+export function Upload({ size, ...rest }: IconProps) {
+  return (
+    <Svg size={size} {...rest}>
+      <path d="M12 15 V4 M7.5 8.5 12 4l4.5 4.5" />
+      <path d="M4 15v4a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4" />
+    </Svg>
+  );
+}
+
+/** 锁：环境变量敏感值标记（DPAPI 加密存储） */
+export function Lock({ size, ...rest }: IconProps) {
+  return (
+    <Svg size={size} {...rest}>
+      <rect x="5" y="10.5" width="14" height="10" rx="2" />
+      <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+    </Svg>
+  );
+}
+
 export function Package({ size, ...rest }: IconProps) {
   return (
     <Svg size={size} {...rest}>

@@ -5,7 +5,45 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.23.0...HEAD)
+## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.24.0...HEAD)
+
+## [0.24.0] - 2026-11-30
+
+### 新增
+
+- **JVM 诊断**：对运行中服务一键执行 `jstack -l`（线程转储）/ `jmap -histo`（堆直方图）/ `jcmd`（GC、VM 信息），结果弹窗展示不进日志面板；工具白名单映射、仅限本启动器托管服务，二进制取自服务项目配置的 JDK
+- **敏感值 DPAPI 加密**：环境变量标记 `secret: true` 的条目写库前经 Windows DPAPI（`CryptProtectData`，绑定当前用户+机器）加密，`data.db` 被直接拷走无法还原；解密失败降级占位提示，不阻断加载
+- **配置导入/导出**：项目+服务+依赖关系打包单文件 JSON；导入支持 `merge`（按根路径+服务名匹配更新或新建）与 `replace`（清空重建）两种模式，换机迁移、团队共享环境拓扑
+- **端口工具**：LISTENING 端口总览（端口、PID、进程名），支持按 PID 结束进程树，快速解决端口占用冲突
+- **诊断包导出**：一键导出环境、配置、运行态与最近日志为单文件 JSON，全部敏感值经 `jb_core::redact` 脱敏
+- **启动瀑布图**：`start()` 分阶段计时（prepare/env/strategy/build/classpath/main_class/args/spawn/ready），前端可视化定位启动瓶颈
+- **系统托盘 + 关闭到托盘**：托盘菜单（打开主界面/停止全部/退出），左键单击显示主窗口；设置开启 `close_to_tray` 后关窗仅隐藏、后台驻留，托盘「退出」走完整停止流程
+- **开机自启**：写 `HKCU\...\Run` 注册表实现，不引入 autostart 插件依赖
+- **Actuator 就绪探测**：日志解析不出「Started ... in N seconds」时的兜底就绪判定——对服务 PID 的 LISTENING 端口 `GET /actuator/health`（2s 间隔、120s 截止），与日志路径谁先到谁生效
+- **daemon IPC 鉴权**：命名管道叠加一次性 token（daemon 首启生成 `auth.token`，`daemon.hello` 握手校验），阻止同机未握手进程调用 `proc.spawn` / `recovery.*` 等高风险方法
+
+### 变更
+
+- **重构 R-1**：`process/manager.rs`（3241 行）按职责拆为 `manager/{mod,start,build_ops,stop}` 四模块（核心状态与单例 / 启动链路 / 编译与类路径 / 停止链路），行为不变
+- **重构 R-2**：JDK/Maven 探测核心从 `commands/tools.rs` 下沉 `process/env/{mod,detect}`，`tools.rs` 变薄壳并 re-export `JdkInfo` / `MavenInfo`
+- **重构 R-4**：前端大组件拆分——`KvEditor`（通用 KV 行编辑器）、`ProjectGroup`（服务分组行）、`LogContextMenu`（日志右键菜单）抽出；`ServiceConfigModal` 674→464 行、`ProjectConfigModal` 291→214 行、`ServiceList` 517→280 行、`LogViewer` 555→448 行；`jvmOpts` / `logLines` 工具模块化
+- **daemon 日志轮转（R-5）**：daemon 日志超限轮转，磁盘占用封顶
+- **launcher 日志轮转**：`javaboot.log` 超 5MB 轮转为 `.log.1`（旧备份删除，上限约 10MB），长期运行不再无限膨胀
+
+### 修复
+
+- **环境变量脱敏死循环（严重）**：`redact_value_content` 对值中内嵌 `token=xxx&` / `password=xxx` 等键值对脱敏时，替换产物（`token=«redacted»&...`）会被下一轮扫描再次命中同一键并无限重替换自身，导致含此类环境变量的服务启动时 launcher/daemon 卡死；改为扫描游标，从替换产物之后继续向后扫描，并补幂等回归测试
+- **日志风暴断事件流**：服务事件归一循环遇 `broadcast::RecvError::Lagged` 原先直接退出循环，一次日志洪峰即令 `service://log` / `service://status` 永久失联；现仅丢弃本轮并继续接收
+- **daemon 死代码清理**：消除 7 处编译警告（未用导入 / 字段 / 方法 / 变体），`cargo check --workspace --all-targets` 归零
+
+### 优化
+
+- **配置覆盖属性**：服务级配置支持覆盖项目级同名属性（`jvmOpts.ts` 解析/合成 Maven 风格 `-D` 参数）
+- **workspace 全量测试通过**：43 个测试（daemon 21 + launcher 6 + jb-core 16）全部通过
+
+### CI
+
+- **ci-check 恢复云端自动触发**：重新在 `push` / `pull_request`（master）时运行，与发布本地预检互补
 
 ## [0.23.0] - 2026-11-26
 

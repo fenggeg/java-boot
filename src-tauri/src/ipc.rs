@@ -138,7 +138,16 @@ impl IpcState {
         use tauri::Emitter;
         let mut rx = self.events.subscribe();
         tauri::async_runtime::spawn(async move {
-            while let Ok(ev) = rx.recv().await {
+            loop {
+                // Lagged 只代表本次落后，绝不能 break：否则事件转发会永久停止。
+                let ev = match rx.recv().await {
+                    Ok(ev) => ev,
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        log::warn!("前端事件转发 lagged，丢弃 {n} 条");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 let (name, payload) = match ev {
                     IpcEvent::Connected(h) => (
                         "daemon-connected",
@@ -281,6 +290,20 @@ async fn run_session(
     }
 }
 
+/// 读取 daemon 写入的本地鉴权 token（与 daemon 数据目录同路径）。
+///
+/// daemon 在创建管道前写入，因此能连上时文件通常已存在；缺失时返回 `None`，
+/// 由服务端决定是否放行（旧版 daemon 会忽略该字段）。
+fn read_daemon_auth_token() -> Option<String> {
+    let path = dirs::data_local_dir()?
+        .join("javaboot-daemon")
+        .join(C::AUTH_TOKEN_FILE);
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// 握手：发送 hello，读取它唯一的响应。返回 HelloResult。
 async fn handshake(
     wr: &mut tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeClient>,
@@ -290,7 +313,13 @@ async fn handshake(
         jsonrpc: "2.0".into(),
         id: 1,
         method: method::HELLO.into(),
-        params: Some(serde_json::to_value(HelloParams { client_version: CLIENT_VERSION.to_string() }).ok()?),
+        params: Some(
+            serde_json::to_value(HelloParams {
+                client_version: CLIENT_VERSION.to_string(),
+                auth_token: read_daemon_auth_token(),
+            })
+            .ok()?,
+        ),
     };
     if !send_line(wr, &Message::Request(req).to_line()).await {
         return None;

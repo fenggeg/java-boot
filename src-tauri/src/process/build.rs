@@ -509,6 +509,7 @@ pub fn pom_newer_than(pom_path: &Path, cache_path: &Path) -> bool {
 // ================================================================
 
 /// classpath 缓存文件对
+#[derive(Clone)]
 pub struct ClasspathCache {
     pub cp_file: PathBuf,
     pub key_file: PathBuf,
@@ -607,7 +608,7 @@ pub fn decide_build_strategy(
     if !is_module_up_to_date(working_dir) {
         // 当前模块源码变了：检查兄弟 classes 是否齐全，决定是否要 -am
         if let Some(root) = &env_cfg.project_root {
-            if !siblings_all_built(Path::new(root), working_dir) {
+            if !siblings_all_built_cached(Path::new(root), working_dir) {
                 return BuildStrategy::CompileAll;
             }
         }
@@ -615,11 +616,49 @@ pub fn decide_build_strategy(
     }
     // 当前模块 up to date，兜底再确认兄弟 classes
     if let Some(root) = &env_cfg.project_root {
-        if !siblings_all_built(Path::new(root), working_dir) {
+        if !siblings_all_built_cached(Path::new(root), working_dir) {
             return BuildStrategy::CompileAll;
         }
     }
     BuildStrategy::Skip
+}
+
+/// 【5.5】`siblings_all_built` 结果缓存（5s TTL，仅缓存 true）。
+///
+/// 该检查每次 `decide_build_strategy` 都要遍历项目根下一/二级目录
+/// （多模块大项目可达数十次 fs stat），批量启动同一项目的服务时
+/// 全部重复执行。这里按 working_dir 缓存正向结果：
+/// - 只缓存 `true`：`false`（缺 classes）必须实时重查，避免构建完成
+///   瞬间仍返回 false 造成多余全量编译
+/// - `mvn clean` 删除 classes 后由 [`invalidate_siblings_cache`] 主动失效
+static SIBLINGS_ALL_BUILT_CACHE: once_cell::sync::Lazy<
+    parking_lot::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, bool)>>,
+> = once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+const SIBLINGS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn siblings_all_built_cached(root: &Path, current: &Path) -> bool {
+    {
+        let cache = SIBLINGS_ALL_BUILT_CACHE.lock();
+        if let Some((at, true)) = cache.get(current) {
+            if at.elapsed() < SIBLINGS_CACHE_TTL {
+                return true;
+            }
+        }
+    }
+    let result = siblings_all_built(root, current);
+    if result {
+        SIBLINGS_ALL_BUILT_CACHE
+            .lock()
+            .insert(current.to_path_buf(), (std::time::Instant::now(), true));
+    }
+    result
+}
+
+/// 失效兄弟模块 classes 缓存：`mvn clean` / 删除 target 前后调用，
+/// 防止删除 classes 后 5s 内仍命中旧缓存误判「兄弟已全部编译」。
+pub fn invalidate_siblings_cache() {
+    SIBLINGS_ALL_BUILT_CACHE.lock().clear();
 }
 
 /// 兄弟模块的 target/classes 是否都存在（存在即当作 OK，不做 mtime 深检）

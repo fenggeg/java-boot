@@ -2,13 +2,14 @@ import {useCallback, useEffect, useMemo, useState} from "react";
 import type {UnlistenFn} from "@tauri-apps/api/event";
 import {getCurrentWindow} from "@tauri-apps/api/window";
 import {App, Badge, Button, Popconfirm, Tooltip} from "antd";
-import {Copy, Minus, Moon, Settings, Square, Stop, Sun, Update, Warning, X} from "./Icons";
+import {Copy, Minus, Moon, Network, Settings, Square, Stop, Sun, Update, Warning, X} from "./Icons";
 import {useStore} from "../store";
 import * as api from "../api";
 import {STATUS_META} from "../types";
 import {useThemeStore} from "../theme";
 import {checkForUpdate} from "../update";
 import UpdateModal from "./UpdateModal";
+import PortToolsModal from "./PortToolsModal";
 
 interface Props {
   onOpenSettings: () => void;
@@ -24,6 +25,8 @@ export default function TopBar({ onOpenSettings }: Props) {
   const [hoverTheme, setHoverTheme] = useState(false);
   // 检查更新弹窗
   const [updateOpen, setUpdateOpen] = useState(false);
+  // 端口工具弹窗
+  const [portsOpen, setPortsOpen] = useState(false);
   // 自动检测到的新版本（小红点）
   const [hasUpdate, setHasUpdate] = useState(false);
 
@@ -195,6 +198,16 @@ export default function TopBar({ onOpenSettings }: Props) {
           </button>
         </Tooltip>
 
+        <Tooltip title="端口工具（查看监听端口占用 / 结束占用进程）">
+          <button
+            className="icon-btn"
+            onClick={() => setPortsOpen(true)}
+            aria-label="端口工具"
+          >
+            <Network size={15} />
+          </button>
+        </Tooltip>
+
         <Tooltip title={hasUpdate ? "发现新版本，点击查看" : "检查更新"}>
           <Badge dot={hasUpdate} size="small" offset={[-2, 4]}>
             <button
@@ -247,6 +260,9 @@ export default function TopBar({ onOpenSettings }: Props) {
           void silentCheck();
         }}
       />
+
+      {/* 端口工具：查看全部监听端口占用、一键结束占用进程 */}
+      <PortToolsModal open={portsOpen} onClose={() => setPortsOpen(false)} />
     </div>
   );
 }

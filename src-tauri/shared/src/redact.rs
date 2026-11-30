@@ -109,13 +109,17 @@ pub fn redact_value_content(value: &str) -> String {
         "apikey",
         "api_key",
     ];
+    // 扫描游标：替换后从 `«redacted»` 之后继续向后扫描。
+    // 若每轮都从头扫，替换产物（如 `token=«redacted»&other=x`）会再次命中
+    // 同一个键并无限重替换自身，导致死循环。
+    let mut search_from = 0usize;
     loop {
         let lower = result.to_ascii_lowercase();
         let mut found = None;
         for ik in inline_keys {
             let pattern = format!("{}=", ik);
-            if let Some(idx) = lower.find(&pattern) {
-                found = Some((idx, pattern.len()));
+            if let Some(idx) = lower[search_from..].find(&pattern) {
+                found = Some((search_from + idx, pattern.len()));
                 break;
             }
         }
@@ -128,7 +132,9 @@ pub fn redact_value_content(value: &str) -> String {
                     .find(|c: char| c == '&' || c == ';' || c == ',' || c.is_whitespace())
                     .unwrap_or(rest.len());
                 if end == 0 {
-                    break;
+                    // 空值（如 `password=&`）：跳过该键继续向后扫描
+                    search_from = value_start;
+                    continue;
                 }
                 result = format!(
                     "{}{}{}",
@@ -136,6 +142,7 @@ pub fn redact_value_content(value: &str) -> String {
                     REDACTED,
                     &result[value_start + end..]
                 );
+                search_from = value_start + REDACTED.len();
             }
         }
     }
@@ -150,6 +157,34 @@ pub fn redact_value(key: &str, value: &str) -> String {
     } else {
         redact_value_content(value)
     }
+}
+
+/// 对完整启动命令（argv）做脱敏，用于写入 `process_spec.jvm_args`。
+///
+/// 覆盖两类敏感形态：
+/// - `-Dkey=value` / `--key=value`：key 命中敏感词 → 整体替换；否则仅对 value
+///   做内嵌密码/连接串脱敏（如 `-Dspring.datasource.url=jdbc:mysql://u:p@h`）。
+/// - 其它参数：仅对参数值内容做连接串脱敏（避免 `-Dconfig=...password=...` 泄露）。
+///
+/// 可执行名（`java.exe` 等）与 classpath 保持不变。
+pub fn redact_argv(argv: &[String]) -> Vec<String> {
+    argv.iter()
+        .map(|arg| {
+            if let Some(rest) = arg.strip_prefix("-D").or_else(|| arg.strip_prefix("--")) {
+                if let Some(eq) = rest.find('=') {
+                    let key = &rest[..eq];
+                    let value = &rest[eq + 1..];
+                    let out_value = if is_sensitive_key(key) {
+                        REDACTED.to_string()
+                    } else {
+                        redact_value_content(value)
+                    };
+                    return format!("{}{}={}", &arg[..arg.len() - rest.len()], key, out_value);
+                }
+            }
+            redact_value_content(arg)
+        })
+        .collect()
 }
 
 /// 对 `(key, value)` 迭代器整体脱敏，返回序列化友好的 JSON 对象。
@@ -285,6 +320,21 @@ mod tests {
     }
 
     #[test]
+    fn redacts_multiple_inline_kv_terminates() {
+        // 回归：替换产物 `token=«redacted»&...` 曾被下一轮反复重替换导致死循环
+        let v = redact_value(
+            "EXTRA_OPTS",
+            "password=p1&token=t2&other=keep",
+        );
+        assert!(!v.contains("p1"), "password 值应脱敏: {v}");
+        assert!(!v.contains("t2"), "token 值应脱敏: {v}");
+        assert!(v.contains("other=keep"), "非敏感部分应保留: {v}");
+        // 幂等：脱敏结果再过一遍保持不变且立即返回
+        let again = redact_value("EXTRA_OPTS", &v);
+        assert_eq!(again, v, "二次脱敏应幂等: {v}");
+    }
+
+    #[test]
     fn keeps_plain_url_without_credentials() {
         let v = redact_value(
             "SPRING_DATASOURCE_URL",
@@ -298,6 +348,42 @@ mod tests {
 
     #[test]
     fn keeps_empty_value() {
-        assert_eq!(redact_value("SOME_KEY", ""), "");
+        // 注意：key 不能含敏感词（如 SOME_KEY 命中 KEY 会被整体脱敏）
+        assert_eq!(redact_value("EXTRA_OPTS", ""), "", "非敏感键的空值应原样返回");
+        assert_eq!(redact_value_content(""), "", "空值直接短路");
+    }
+
+    #[test]
+    fn redact_argv_hides_sensitive_properties() {
+        let argv: Vec<String> = [
+            r"C:\jdk\bin\java.exe",
+            "-Dspring.datasource.password=hunter2",
+            "-Dspring.datasource.url=jdbc:mysql://root:secret@localhost/db",
+            "-Dserver.port=8080",
+            "-jar",
+            "app.jar",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = redact_argv(&argv);
+        assert_eq!(out[0], r"C:\jdk\bin\java.exe");
+        assert!(out[1].contains(REDACTED));
+        assert!(!out[1].contains("hunter2"));
+        assert!(out[2].contains(REDACTED));
+        assert!(!out[2].contains("secret"));
+        assert_eq!(out[3], "-Dserver.port=8080");
+        assert_eq!(out[4], "-jar");
+        assert_eq!(out[5], "app.jar");
+    }
+
+    #[test]
+    fn redact_argv_keeps_benign_flags() {
+        let argv: Vec<String> = ["java", "-Xmx512m", "-agentlib:jdwp=transport=dt_socket,server=y,address=5005"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let out = redact_argv(&argv);
+        assert_eq!(out, argv);
     }
 }

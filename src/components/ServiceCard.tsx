@@ -1,10 +1,11 @@
-import {memo, useState} from "react";
+import {memo, useEffect, useMemo, useState} from "react";
 import {App, Dropdown, Switch, Tooltip} from "antd";
-import {Broom, Code, FolderOpen, More, Package, Play, Restart, Settings, Stop, Warning,} from "./Icons";
+import {Activity, Broom, Code, FolderOpen, More, Package, Play, Restart, Settings, Stop, Warning,} from "./Icons";
 import {useStore} from "../store";
-import type {Service} from "../types";
-import {STATUS_META, canRestartStatus, canStartStatus, canStopStatus, isBusyStatus, isTransientStatus} from "../types";
+import type {PhaseTiming, Service} from "../types";
+import {PHASE_LABEL, STATUS_META, canRestartStatus, canStartStatus, canStopStatus, isBusyStatus, isTransientStatus} from "../types";
 import * as api from "../api";
+import JvmDiagModal from "./JvmDiagModal";
 
 interface Props {
   service: Service;
@@ -33,8 +34,60 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
   const [stopBusy, setStopBusy] = useState(false);
   const actionsDisabled = busy || isTransientStatus(status);
   const stopDisabled = stopBusy || status === "stopping";
-  const logBuf = useStore((s) => s.logs[service.id]);
-  const hasUnread = logBuf?.hasUnread ?? false;
+  // 原始选择器返回 boolean：日志 50ms 批量刷新不再触发卡片重渲染
+  const hasUnread = useStore((s) => !!s.logs[service.id]?.hasUnread);
+
+  // ---- 启动瀑布：starting 期间 800ms 轮询，转 running 后定格一次 ----
+  const [waterfall, setWaterfall] = useState<PhaseTiming[] | null>(null);
+  useEffect(() => {
+    if (
+      status !== "starting" &&
+      status !== "recompiling" &&
+      status !== "running"
+    ) {
+      return;
+    }
+    let alive = true;
+    const fetchWf = () => {
+      api
+        .getStartupWaterfall(service.id)
+        .then((wf) => {
+          if (alive) setWaterfall(wf);
+        })
+        .catch(() => {});
+    };
+    fetchWf();
+    if (status === "starting" || status === "recompiling") {
+      const iv = window.setInterval(fetchWf, 800);
+      return () => {
+        alive = false;
+        window.clearInterval(iv);
+      };
+    }
+    return () => {
+      alive = false;
+    };
+  }, [status, service.id]);
+
+  // 就绪总耗时 = 最后阶段（ready）的 startMs + durMs
+  const startupMs = useMemo(() => {
+    if (!waterfall?.length) return null;
+    const last = waterfall[waterfall.length - 1]!;
+    return last.startMs + last.durMs;
+  }, [waterfall]);
+
+  const waterfallTip = useMemo(() => {
+    if (!waterfall?.length) return "";
+    return waterfall
+      .map(
+        (p) =>
+          `${PHASE_LABEL[p.phase] ?? p.phase}：${(p.durMs / 1000).toFixed(2)}s`,
+      )
+      .join("\n");
+  }, [waterfall]);
+
+  // JVM 诊断弹窗（仅运行中可用）
+  const [diagOpen, setDiagOpen] = useState(false);
 
   const handleStart = async () => {
     if (busy) return;
@@ -193,6 +246,13 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
       onClick: () => onConfig(service),
     },
     {
+      key: "jvmdiag",
+      label: "JVM 诊断",
+      icon: <Activity size={13} />,
+      disabled: status !== "running",
+      onClick: () => setDiagOpen(true),
+    },
+    {
       key: "compile",
       label: "编译并启动",
       icon: <Code size={13} />,
@@ -277,6 +337,24 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
             {meta.label}
           </span>
           {runtime?.pid && <span className="meta-pid">pid:{runtime.pid}</span>}
+          {(status === "running" || status === "starting" || status === "recompiling") &&
+            startupMs != null &&
+            waterfall &&
+            waterfall.length > 0 && (
+              <Tooltip
+                title={
+                  <div style={{ whiteSpace: "pre-line", fontSize: 12 }}>
+                    {waterfallTip}
+                  </div>
+                }
+              >
+                <span className="meta-startup">
+                  {status === "running"
+                    ? `启动 ${(startupMs / 1000).toFixed(1)}s`
+                    : `${(startupMs / 1000).toFixed(1)}s`}
+                </span>
+              </Tooltip>
+            )}
           {runtime?.cpu_usage != null && status === "running" && (
             <span>cpu:{runtime.cpu_usage.toFixed(1)}%</span>
           )}
@@ -384,6 +462,12 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
           </button>
         </Dropdown>
       </div>
+
+      <JvmDiagModal
+        open={diagOpen}
+        service={service}
+        onClose={() => setDiagOpen(false)}
+      />
     </div>
   );
 }

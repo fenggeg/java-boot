@@ -22,21 +22,23 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub procs: Arc<ProcService>,
     pub scan: Arc<ScanService>,
-    pub log: Arc<LogPipeline>,
-    /// P3 监控：周期采样 CPU/内存并推送 `proc.metrics`。
-    pub monitor: Arc<MonitorService>,
     /// 服务端事件总线：session 订阅、各服务在此发 `Message::Notification`。
     pub events: broadcast::Sender<Message>,
     /// 当前活跃 session 数（用于空闲自杀判据）。
     pub sessions: AtomicUsize,
     /// 最近一次「有 UI 活动」的时刻（连接 or 收到消息）。
     pub last_activity: Mutex<Instant>,
+    /// 本地 IPC 鉴权 token（`daemon.hello` 校验）。
+    pub auth_token: String,
 }
 
 impl AppState {
     pub fn new() -> AppState {
         // 先生成事件总线，便于各服务共享（日志转发 / proc.status 通知）
         let (events_tx, _) = broadcast::channel::<Message>(1024);
+
+        // 鉴权 token 必须在管道可连接前就绪（launcher 连接后立即读取并握手）。
+        let auth_token = crate::auth::load_or_create();
 
         // 装配各服务
         let store = Store::open(&Store::default_db_path()).expect("打开存储失败");
@@ -79,11 +81,10 @@ impl AppState {
             store,
             procs,
             scan,
-            log,
-            monitor,
             events: events_tx,
             sessions: AtomicUsize::new(0),
             last_activity: Mutex::new(Instant::now()),
+            auth_token,
         }
     }
 }

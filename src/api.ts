@@ -5,9 +5,14 @@ import type {
     BatchPackageResult,
     DaemonHello,
     DaemonProcessInfo,
+    ImportReport,
     JdkInfo,
+    JvmDiagResult,
+    JvmDiagTool,
     MavenInfo,
     PackageResult,
+    PhaseTiming,
+    PortOwner,
     Project,
     ScannedModule,
     Service,
@@ -160,6 +165,57 @@ export const openInBrowser = (port: number) =>
 
 export const detectJdks = () => invoke<JdkInfo[]>("detect_jdks");
 export const detectMavens = () => invoke<MavenInfo[]>("detect_mavens");
+
+// ============================ 端口工具 ============================
+
+/** 列出所有 LISTENING 端口及其占用进程 */
+export const listListeningPorts = () =>
+  invoke<PortOwner[]>("list_listening_ports");
+
+/** 结束占用端口的进程（含子进程树） */
+export const killProcessByPid = (pid: number) =>
+  invoke<void>("kill_process_by_pid", { pid });
+
+// ============================ 诊断包 ============================
+
+/** 生成诊断 JSON 字符串（可直接展示） */
+export const collectDiagnostics = () =>
+  invoke<string>("collect_diagnostics");
+
+/** 将诊断 JSON 写入指定路径 */
+export const exportDiagnostics = (path: string) =>
+  invoke<string>("export_diagnostics", { path });
+
+// ============================ JVM 诊断 ============================
+
+/** 对运行中的服务执行 JVM 诊断工具（jstack/jmap/jcmd/jinfo） */
+export const runJvmDiagnostic = (serviceId: string, tool: JvmDiagTool) =>
+  invoke<JvmDiagResult>("run_jvm_diagnostic", { serviceId, tool });
+
+// ============================ 配置导入/导出 ============================
+
+/** 导出全部配置（项目+服务+依赖，敏感值脱敏）到 JSON 文件 */
+export const exportConfig = (path: string) =>
+  invoke<string>("export_config", { path });
+
+/** 从 JSON 文件导入配置（merge 按 项目根+服务名 匹配更新 / replace 清空重建） */
+export const importConfig = (path: string, mode: "merge" | "replace") =>
+  invoke<ImportReport>("import_config", { path, mode });
+
+// ============================ 开机自启 ============================
+
+/** 读取开机自启状态（HKCU Run 注册表） */
+export const getAutostart = () => invoke<boolean>("get_autostart");
+
+/** 设置/取消开机自启 */
+export const setAutostart = (enabled: boolean) =>
+  invoke<void>("set_autostart", { enabled });
+
+// ============================ 启动瀑布 ============================
+
+/** 查询服务最近一次启动的阶段耗时瀑布 */
+export const getStartupWaterfall = (id: string) =>
+  invoke<PhaseTiming[]>("get_startup_waterfall", { id });
 
 // ============================ Error ============================
 

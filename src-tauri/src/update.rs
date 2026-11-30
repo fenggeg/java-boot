@@ -144,7 +144,16 @@ pub async fn download_update(
     // rustls TLS：复用 http 插件同款栈；连接超时防挂死，读超时不设（大文件慢速链路）
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        // 重定向逐跳校验：仅允许白名单 host，且最多 5 跳，防止 302 绕过下载白名单。
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("更新包重定向次数过多")
+            } else if is_allowed_download_host(attempt.url().as_str()) {
+                attempt.follow()
+            } else {
+                attempt.error("更新包重定向目标不在下载白名单中")
+            }
+        }))
         .build()
         .map_err(|e| AppError::Process(format!("创建 HTTP 客户端失败: {}", e)))?;
 
@@ -162,6 +171,14 @@ pub async fn download_update(
     }
 
     let total = res.content_length().unwrap_or(0);
+    // 总大小上限：防止错误/恶意地址写满磁盘。
+    const MAX_UPDATE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2GB
+    if total > MAX_UPDATE_BYTES {
+        return Err(AppError::Process(format!(
+            "更新包过大（{} bytes，上限 {} bytes）",
+            total, MAX_UPDATE_BYTES
+        )));
+    }
 
     let file_name = file_name_from_url(&url)
         .unwrap_or_else(|| format!("javaboot-setup-{}.exe", chrono::Local::now().format("%Y%m%d%H%M%S")));
@@ -203,6 +220,12 @@ pub async fn download_update(
             Ok(Some(chunk)) => {
                 let chunk = chunk
                     .map_err(|e| AppError::Process(format!("下载数据流中断: {}", e)))?;
+                if downloaded + chunk.len() as u64 > MAX_UPDATE_BYTES {
+                    writer.flush().ok();
+                    drop(writer);
+                    let _ = std::fs::remove_file(&target);
+                    return Err(AppError::Process("更新包超过 2GB 上限，已中止下载".into()));
+                }
                 writer.write_all(&chunk).map_err(AppError::Io)?;
                 downloaded += chunk.len() as u64;
             }

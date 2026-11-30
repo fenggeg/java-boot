@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,7 +72,6 @@ fn classify_startup_line(line: &str) -> Option<Readiness> {
 
 pub struct ProcHandle {
     run_id: i64,
-    project_id: String,
     module_name: String,
     pid_slot: Arc<Mutex<Option<u32>>>,
     seq: Arc<AtomicI64>,
@@ -92,9 +90,6 @@ pub struct ProcHandle {
 impl ProcHandle {
     fn status(&self) -> ProcStatus {
         self.status.lock().clone()
-    }
-    fn set_status(&self, s: ProcStatus) {
-        *self.status.lock() = s;
     }
     /// 仅当仍处于 Starting 时才推进到 target（避免 Running 被回退/重复判定）。
     fn advance_if_starting(&self, target: ProcStatus) -> bool {
@@ -138,9 +133,7 @@ impl ProcService {
 
     /// 拉起一个进程并托管。返回 `(spec, pid)`。
     pub async fn spawn(self: &Arc<Self>, req: &SpawnRequest, hello: &HelloResult) -> Result<(ProcessSpec, u32)> {
-        if req.argv.is_empty() {
-            return Err(Error::Invalid("SpawnRequest.argv 不能为空".into()));
-        }
+        validate_spawn_request(req)?;
         // 1. 拿 run_id
         let run_id = self.store.clone().insert_run(req.project_id.clone(), req.module_name.clone()).await?;
         let mirror_path = self.log.attach(run_id, &req.working_dir, &req.module_name);
@@ -187,7 +180,6 @@ impl ProcService {
         let status = Arc::new(Mutex::new(ProcStatus::Starting));
         let handle = Arc::new(ProcHandle {
             run_id,
-            project_id: req.project_id.clone(),
             module_name: req.module_name.clone(),
             pid_slot: Arc::new(Mutex::new(Some(pid))),
             seq: Arc::new(AtomicI64::new(0)),
@@ -327,7 +319,6 @@ impl ProcService {
         self.store.clone().set_run_pid(run_id, pid).await?;
         let handle = Arc::new(ProcHandle {
             run_id,
-            project_id: "recovered".into(),
             module_name: module,
             pid_slot: Arc::new(Mutex::new(Some(pid))),
             seq: Arc::new(AtomicI64::new(0)),
@@ -572,6 +563,33 @@ fn spawn_port_probe(handle: Arc<ProcHandle>, port: u16, bus: broadcast::Sender<M
     });
 }
 
+/// 校验 spawn 请求，拒绝明显越界的可执行文件与工作目录。
+///
+/// 该检查是纵深防御：即使攻击者绕过握手鉴权，也无法让 daemon 执行任意程序。
+/// 允许的可执行名仅限 JDK 自带的 java / javaw（含 .exe 后缀）。
+fn validate_spawn_request(req: &SpawnRequest) -> Result<()> {
+    if req.argv.is_empty() {
+        return Err(Error::Invalid("SpawnRequest.argv 不能为空".into()));
+    }
+    let program = &req.argv[0];
+    let name = std::path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const ALLOWED: &[&str] = &["java", "java.exe", "javaw", "javaw.exe"];
+    if !ALLOWED.contains(&name.as_str()) {
+        return Err(Error::Invalid(format!(
+            "不允许的启动程序: {program}（daemon 仅托管 java/javaw）"
+        )));
+    }
+    let wd = std::path::Path::new(&req.working_dir);
+    if !wd.is_dir() {
+        return Err(Error::Invalid(format!("工作目录不存在: {}", req.working_dir)));
+    }
+    Ok(())
+}
+
 /// 逐行读取某管道的输出：送日志管线 + 就绪正则判定。
 ///
 /// `job`/`pid_slot` 用于「启动失败(Error)自动回收」：一旦日志判到启动失败，
@@ -596,7 +614,12 @@ where
             match reader.next_line().await {
                 Ok(Some(line)) => {
                     let s = seq.fetch_add(1, Ordering::SeqCst) + 1;
-                    let _ = log.tx.send(log_pipe::make_line(run_id, s, now_ms(), stream, line.clone()));
+                    // 有界通道：队列满时在此等待，形成对子进程 stdout 的背压，
+                    // 避免日志爆发时 daemon 内存无界增长。
+                    let _ = log
+                        .tx
+                        .send(log_pipe::make_line(run_id, s, now_ms(), stream, line.clone()))
+                        .await;
 
                     // 就绪判定（兜底正则）
                     if let Some(rd) = classify_startup_line(&line) {
@@ -785,9 +808,6 @@ mod tests {
     /// 辅助测试：包装 Mutexed Status 为只读引用。
     struct ProcHandleRef(Arc<Mutex<ProcStatus>>);
     impl ProcHandleRef {
-        fn status(&self) -> ProcStatus {
-            self.0.lock().clone()
-        }
         fn advance_if_starting(&self, target: ProcStatus) -> bool {
             let mut g = self.0.lock();
             if *g == ProcStatus::Starting {
@@ -800,11 +820,6 @@ mod tests {
     }
     fn advance_if_starting_owned(h: &ProcHandleRef, s: ProcStatus) -> bool {
         h.advance_if_starting(s)
-    }
-
-    fn noise_lines_ignored() {
-        assert_eq!(classify_startup_line("Tomcat started on port 8080"), None);
-        assert_eq!(classify_startup_line("  .   ____          _            __ _ _"), None);
     }
 
     #[test]

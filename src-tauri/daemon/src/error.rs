@@ -12,8 +12,6 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Windows 错误: {0}")]
     Windows(#[from] windows::core::Error),
-    #[error("已停止: {0}")]
-    NotRunning(String),
     #[error("非法参数: {0}")]
     Invalid(String),
     #[error("未找到: {0}")]
@@ -32,10 +30,6 @@ impl Error {
             Error::NotFound(m) => (
                 jb_core::protocol::ERR_INVALID_PARAMS,
                 format!("not_found: {m}"),
-            ),
-            Error::NotRunning(m) => (
-                jb_core::protocol::ERR_INTERNAL_ERROR,
-                format!("not_running: {m}"),
             ),
             other => (
                 jb_core::protocol::ERR_INTERNAL_ERROR,

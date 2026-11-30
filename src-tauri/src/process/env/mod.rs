@@ -5,6 +5,13 @@
 //! - `preflight_check` / `which_java` / `which_mvn`（PATH + scoop shims fallback，不缓存）
 //! - `inject_env`：给子进程注入 JAVA_HOME / MAVEN_HOME / PATH
 //!   （去掉了 `env_clear + 复制全部环境变量` 的反模式，直接 override 需要的 key）
+//!
+//! 子模块：
+//! - `detect`：JDK / Maven 探测（R-2 从 commands/tools.rs 下沉）+ IDE 集成扫描
+
+pub mod detect;
+
+pub use detect::{JdkInfo, MavenInfo};
 
 use std::path::{Path, PathBuf};
 

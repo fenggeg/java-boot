@@ -58,7 +58,9 @@ impl ProcessSpec {
             module_name: req.module_name.clone(),
             main_class: req.main_class.clone(),
             classpath_key: req.classpath_key.clone(),
-            jvm_args: serde_json::to_string(&req.argv).unwrap_or_else(|_| "[]".to_string()),
+            // argv 可能含 `-D...password=...` 等明文，落盘前统一脱敏。
+            jvm_args: serde_json::to_string(&crate::redact::redact_argv(&req.argv))
+                .unwrap_or_else(|_| "[]".to_string()),
             env_vars: serde_json::to_string(&env_json).unwrap_or_else(|_| "{}".to_string()),
             working_dir: req.working_dir.clone(),
             dev_mode: req.dev_mode,

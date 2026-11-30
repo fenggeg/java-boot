@@ -17,6 +17,34 @@ pub struct Dependency {
     pub depends_on: String,
 }
 
+// ================================================================
+// 环境变量敏感值加解密（DPAPI，见 crate::secret）
+// ================================================================
+
+/// 读库后解密：含 `dpapi:` 前缀才做转换，避免常规路径重复序列化 JSON
+fn decrypt_service_env(mut s: Service) -> Service {
+    if let Some(ev) = &s.env_vars {
+        if ev.contains(crate::secret::DPAPI_PREFIX) {
+            s.env_vars = Some(crate::secret::decrypt_env_vars_json(ev));
+        }
+    }
+    s
+}
+
+fn decrypt_project_env(mut p: Project) -> Project {
+    if let Some(ev) = &p.env_vars {
+        if ev.contains(crate::secret::DPAPI_PREFIX) {
+            p.env_vars = Some(crate::secret::decrypt_env_vars_json(ev));
+        }
+    }
+    p
+}
+
+/// 写库前加密：`secret: true` 条目值加密落库
+fn encrypt_env_vars_for_store(ev: &str) -> String {
+    crate::secret::encrypt_env_vars_json(ev)
+}
+
 /// 全局数据库连接池（r2d2 管理的多连接池，支持并发读取）
 static DB: OnceLock<Pool<SqliteConnectionManager>> = OnceLock::new();
 
@@ -33,6 +61,8 @@ pub fn init() -> AppResult<()> {
     let conn = rusqlite::Connection::open(&db_path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // 多服务并发写（run_pid/status）时避免直接抛 SQLITE_BUSY：等待最多 5s。
+    conn.pragma_update(None, "busy_timeout", 5000)?;
     schema::run_migrations(&conn)?;
     drop(conn); // 迁移完成后关闭，由连接池管理后续连接
 
@@ -40,6 +70,7 @@ pub fn init() -> AppResult<()> {
         .with_init(|c| {
             c.pragma_update(None, "journal_mode", "WAL")?;
             c.pragma_update(None, "foreign_keys", "ON")?;
+            c.pragma_update(None, "busy_timeout", 5000)?;
             Ok(())
         });
     let pool = Pool::builder()
@@ -91,7 +122,7 @@ pub fn list_projects() -> AppResult<Vec<Project>> {
         let rows = stmt.query_map([], |row| Ok(row_to_project!(row)))?;
         let mut out = vec![];
         for r in rows {
-            out.push(r?);
+            out.push(decrypt_project_env(r?));
         }
         Ok(out)
     })
@@ -102,7 +133,7 @@ pub fn get_project(id: &str) -> AppResult<Project> {
         let sql = format!("SELECT {} FROM projects WHERE id = ?1", PROJECT_COLS);
         let mut stmt = conn.prepare(&sql)?;
         let p = stmt.query_row(rusqlite::params![id], |row| Ok(row_to_project!(row)))?;
-        Ok(p)
+        Ok(decrypt_project_env(p))
     })
 }
 
@@ -189,7 +220,7 @@ pub fn list_services() -> AppResult<Vec<Service>> {
         let rows = stmt.query_map([], |row| Ok(row_to_service!(row)))?;
         let mut out = vec![];
         for r in rows {
-            out.push(r?);
+            out.push(decrypt_service_env(r?));
         }
         Ok(out)
     })
@@ -202,7 +233,7 @@ pub fn list_services_by_project(project_id: &str) -> AppResult<Vec<Service>> {
         let rows = stmt.query_map(rusqlite::params![project_id], |row| Ok(row_to_service!(row)))?;
         let mut out = vec![];
         for r in rows {
-            out.push(r?);
+            out.push(decrypt_service_env(r?));
         }
         Ok(out)
     })
@@ -213,7 +244,7 @@ pub fn get_service(id: &str) -> AppResult<Service> {
         let sql = format!("SELECT {} FROM services WHERE id = ?1", SERVICE_COLS);
         let mut stmt = conn.prepare(&sql)?;
         let s = stmt.query_row(rusqlite::params![id], |row| Ok(row_to_service!(row)))?;
-        Ok(s)
+        Ok(decrypt_service_env(s))
     })
 }
 
@@ -317,7 +348,9 @@ pub fn update_service(
         }
         if let Some(ev) = env_vars {
             sets.push("env_vars = ?".to_string());
-            values.push(ev.map(|s| s.to_string()).into());
+            // 敏感条目 DPAPI 加密后落库
+            let stored = ev.map(encrypt_env_vars_for_store);
+            values.push(stored.into());
         }
 
         if sets.is_empty() {
@@ -368,9 +401,11 @@ pub fn update_project_env(
             )?;
         }
         if let Some(ev) = env_vars {
+            // 敏感条目 DPAPI 加密后落库
+            let stored = ev.map(encrypt_env_vars_for_store);
             tx.execute(
                 "UPDATE projects SET env_vars = ?1 WHERE id = ?2",
-                rusqlite::params![ev, id],
+                rusqlite::params![stored, id],
             )?;
         }
         tx.commit()?;
@@ -483,6 +518,7 @@ pub fn load_config() -> AppResult<AppConfig> {
                 "log_buffer_lines" => cfg.log_buffer_lines = v.parse().unwrap_or(10000),
                 "stop_all_on_exit" => cfg.stop_all_on_exit = v == "true",
                 "dev_lazy_init" => cfg.dev_lazy_init = v == "true",
+                "close_to_tray" => cfg.close_to_tray = v == "true",
                 _ => {}
             }
         }
@@ -501,6 +537,7 @@ pub fn save_config(cfg: &AppConfig) -> AppResult<()> {
             ("log_buffer_lines", cfg.log_buffer_lines.to_string()),
             ("stop_all_on_exit", cfg.stop_all_on_exit.to_string()),
             ("dev_lazy_init", cfg.dev_lazy_init.to_string()),
+            ("close_to_tray", cfg.close_to_tray.to_string()),
         ];
         for (k, v) in pairs {
             tx.execute(

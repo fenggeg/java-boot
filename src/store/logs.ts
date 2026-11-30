@@ -45,6 +45,9 @@ export const createLogsSlice: StateCreator<
     if (pendingIds.length === 0) return;
     const state = get();
     const maxLines = state.config.log_buffer_lines || 10000;
+    // 滞回余量：超过 maxLines + slack 才一次性裁回 maxLines，
+    // 摊销掉原来每次 flush 的全量拷贝 O(maxLines) → O(batch) push
+    const slack = Math.max(100, maxLines >> 3);
     // 收集当前有效的服务 ID 集合，用于过滤已删除服务的残留事件
     const validServiceIds = new Set(state.services.map((s) => s.id));
     const nextLogs = { ...state.logs };
@@ -57,25 +60,31 @@ export const createLogsSlice: StateCreator<
       const batch = pendingLogs[sid];
       if (!batch || batch.length === 0) continue;
       delete pendingLogs[sid];
-      const existing = nextLogs[sid] ?? { lines: [], hasUnread: false };
-      // 构造新数组而非原地 push，避免 zustand 引用相等判断失效
-      const lines = [...existing.lines, ...batch];
-      // 超限截断：同样构造新数组
-      const trimmed = lines.length > maxLines
-        ? lines.slice(lines.length - maxLines)
-        : lines;
       const isSelected = state.selectedServiceId === sid;
       const isPaused = state.paused[sid];
-      // 暂停的服务：日志已写入 lines 数组（缓存），但不生成新 LogBuffer 引用，
-      // 避免触发订阅重渲染；恢复时会手动递增 logFlushTick 强制刷新。
-      if (!isPaused) {
-        // 选中服务始终未读=false；非选中：仅在原本未读或本次有新行时置 true
+      const buf = nextLogs[sid];
+      if (buf) {
+        // 已有缓冲：原地追加（摊销 O(1)），超过滞回上限时一次性裁剪
+        const lines = buf.lines;
+        for (const l of batch) lines.push(l);
+        if (lines.length > maxLines + slack) {
+          const keep = lines.slice(lines.length - maxLines);
+          lines.length = 0;
+          for (const l of keep) lines.push(l);
+        }
+        // 暂停的服务：数据继续缓存但不换 buffer 引用，订阅组件不重渲染；
+        // 恢复时 togglePause 会生成新引用 + 递增 logFlushTick 强制刷新
+        if (isPaused) continue;
         nextLogs[sid] = {
-          lines: trimmed,
+          lines: buf.lines,
           hasUnread: isSelected ? false : true,
         };
       } else {
-        nextLogs[sid] = { lines: trimmed, hasUnread: existing.hasUnread };
+        // 首批日志：新建缓冲
+        nextLogs[sid] = {
+          lines: batch,
+          hasUnread: isPaused ? false : isSelected ? false : true,
+        };
       }
     }
     // 仅在确实有服务日志变更时 set，避免空 flush 触发重渲染

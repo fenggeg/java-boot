@@ -10,6 +10,8 @@ export interface EnvVarEntry {
   id: string;
   key: string;
   value: string;
+  /** 敏感值：落盘时经 DPAPI 加密（仅当前 Windows 用户可解），导出/诊断时脱敏 */
+  secret?: boolean;
 }
 
 /** 带唯一 id 的覆盖属性条目（id 仅前端使用，不序列化） */
@@ -43,6 +45,7 @@ export function parseEnvVars(json: string | null | undefined): EnvVarEntry[] {
         id: nextId("env"),
         key: (x.key as string).trim(),
         value: String(x.value ?? ""),
+        secret: x.secret === true,
       }));
   } catch {
     return [];
@@ -52,7 +55,10 @@ export function parseEnvVars(json: string | null | undefined): EnvVarEntry[] {
 export function serializeEnvVars(list: EnvVarEntry[]): string | null {
   const cleaned = list
     .filter((x) => x.key.trim())
-    .map(({ key, value }) => ({ key, value }));
+    // secret 仅在为 true 时写入，保持既有 JSON 兼容（后端把 secret 条目 DPAPI 加密）
+    .map(({ key, value, secret }) =>
+      secret ? { key, value, secret: true } : { key, value },
+    );
   if (cleaned.length === 0) return null;
   return JSON.stringify(cleaned);
 }

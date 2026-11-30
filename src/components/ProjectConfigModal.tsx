@@ -1,9 +1,11 @@
 import {useEffect, useState} from "react";
-import {App, AutoComplete, Button, Divider, Form, Input, Modal, Typography} from "antd";
-import {FolderOpen, Plus, Trash} from "./Icons";
+import {App, AutoComplete, Divider, Form, Input, Modal, Typography} from "antd";
+import {FolderOpen} from "./Icons";
 import {open} from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
 import type {JdkInfo, MavenInfo, Project} from "../types";
+import {parseEnvVars, serializeEnvVars, type EnvVarEntry} from "../utils/envVars";
+import KvEditor from "./KvEditor";
 
 const { Text } = Typography;
 
@@ -12,17 +14,6 @@ interface Props {
   onClose: () => void;
   onSaved: () => void;
 }
-
-// ── 环境变量：公共逻辑已提取到 utils/envVars.ts ──
-
-import {
-  parseEnvVars,
-  serializeEnvVars,
-  type EnvVarEntry,
-} from "../utils/envVars";
-
-// ID 生成（用于新增行，确保跨组件唯一）
-function newEnvVarId(): string { return `env-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 
 export default function ProjectConfigModal({
   project,
@@ -212,56 +203,14 @@ export default function ProjectConfigModal({
           对该项目下所有服务生效（mvn 编译 + java 运行）。服务级同名变量会覆盖此处配置。
         </div>
 
-        {/* 环境变量 key-value 编辑器 */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {envVars.map((item) => (
-            <div key={item.id} style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <Input
-                placeholder="key，如 FOO"
-                value={item.key}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setEnvVars((list) =>
-                    list.map((x) => (x.id === item.id ? { ...x, key: v } : x))
-                  );
-                }}
-                style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-              <span style={{ color: "var(--text-3)", fontSize: 12 }}>=</span>
-              <Input
-                placeholder="value，如 bar"
-                value={item.value}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setEnvVars((list) =>
-                    list.map((x) => (x.id === item.id ? { ...x, value: v } : x))
-                  );
-                }}
-                style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-              <Button
-                size="small"
-                type="text"
-                danger
-                onClick={() =>
-                  setEnvVars((list) => list.filter((x) => x.id !== item.id))
-                }
-                style={{ flexShrink: 0, padding: "0 6px" }}
-              >
-                <Trash size={13} />
-              </Button>
-            </div>
-          ))}
-          <Button
-            size="small"
-            type="dashed"
-            block
-            onClick={() => setEnvVars((list) => [...list, { id: newEnvVarId(), key: "", value: "" }])}
-            style={{ marginTop: 2 }}
-          >
-            <Plus size={12} /> 添加环境变量
-          </Button>
-        </div>
+        <KvEditor
+          entries={envVars}
+          onChange={setEnvVars}
+          keyPlaceholder="key，如 FOO"
+          valuePlaceholder="value，如 bar"
+          addText="添加环境变量"
+          secretToggle
+        />
       </Form>
     </Modal>
   );

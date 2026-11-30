@@ -11,6 +11,7 @@ pub mod pom;
 pub mod port;
 pub mod process;
 pub mod project_fs;
+pub mod secret;
 pub mod update;
 pub mod util;
 pub mod watcher;
@@ -18,6 +19,31 @@ pub mod watcher;
 use std::sync::Arc;
 
 use tauri::Manager;
+
+/// 显示并聚焦主窗口（托盘菜单 / 托盘单击复用）
+#[cfg(desktop)]
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// 优雅退出：按配置停止全部服务后 exit(0)。
+///
+/// 托盘「退出」与窗口关闭共用；窗口关闭路径另有 exited 守卫防卡死，
+/// 托盘路径简单一些（用户可再次点击退出兜底）。
+fn request_exit(app: &tauri::AppHandle) {
+    let cfg = db::load_config().unwrap_or_default();
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if cfg.stop_all_on_exit {
+            let _ = process::get_manager().stop_all(app_c.clone()).await;
+        }
+        app_c.exit(0);
+    });
+}
 
 /// env_logger 自定义格式：使用**本地时区**时间戳。
 ///
@@ -39,33 +65,95 @@ fn log_writer(
     )
 }
 
+/// 单个日志文件大小上限（超过后轮转）。
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+/// 带大小轮转的日志写入器：`javaboot.log` 超过 5MB 时轮转为 `javaboot.log.1`
+/// （旧备份直接删除，磁盘占用上限约 10MB），避免长期运行日志无限膨胀。
+///
+/// env_logger 内部对 writer 加锁，`write` 不会并发进入，无需额外同步。
+struct RotatingLogWriter {
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    written: u64,
+}
+
+impl RotatingLogWriter {
+    fn new(path: std::path::PathBuf) -> Self {
+        let written = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Self { path, file: None, written }
+    }
+
+    fn rotate(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(f) = self.file.as_mut() {
+            let _ = f.flush();
+            let _ = f.sync_all();
+        }
+        // 关闭旧句柄：Windows 上 rename 前必须释放文件占用
+        self.file = None;
+        let backup = self.path.with_extension("log.1");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&self.path, &backup);
+        log::info!("日志超过 {}MB，已轮转为 {}", LOG_MAX_BYTES / 1024 / 1024, backup.display());
+        self.open()?;
+        self.written = 0;
+        Ok(())
+    }
+
+    fn open(&mut self) -> std::io::Result<()> {
+        if self.file.is_none() {
+            if let Some(dir) = self.path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            self.file = Some(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)?,
+            );
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Write for RotatingLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.open()?;
+        if self.written >= LOG_MAX_BYTES {
+            self.rotate()?;
+        }
+        let n = self.file.as_mut().expect("open 保证句柄存在").write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(f) = self.file.as_mut() {
+            f.flush()?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 日志写入文件（%APPDATA%/javaboot-launcher/javaboot.log），便于排查安装器启动时环境缺失等问题
+    // 超过 5MB 自动轮转为 .log.1，防止长期运行磁盘无限膨胀（R-5）
     {
         let log_dir = dirs::data_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
             .join("javaboot-launcher");
         let _ = std::fs::create_dir_all(&log_dir);
-        let log_file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_dir.join("javaboot.log"));
-        if let Ok(f) = log_file {
-            env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-                .target(env_logger::Target::Pipe(Box::new(f)))
-                .format(log_writer)
-                .try_init()
-                .ok();
-        } else {
-            env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-                .format(log_writer)
-                .try_init()
-                .ok();
-        }
+        let writer = RotatingLogWriter::new(log_dir.join("javaboot.log"));
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .target(env_logger::Target::Pipe(Box::new(writer)))
+            .format(log_writer)
+            .try_init()
+            .ok();
     }
 
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .manage(update::DownloadCancel::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -73,11 +161,19 @@ pub fn run() {
         .on_window_event(|window, event| {
             // 应用关闭时停止所有服务
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 「关闭到托盘」模式：应用继续运行（保持 watcher / 服务 / 托盘），
+                // 仅隐藏窗口；从托盘菜单「退出」走完整退出流程。
+                let cfg = db::load_config().unwrap_or_default();
+                if cfg.close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
+
                 // 先同步停止所有文件监听：watcher 防抖 worker 是独立线程，
                 // 退出竞态中可能恰好触发 trigger_restart → compile_and_start
                 // → stop 杀进程，导致 stop_all_on_exit=false 时服务被误杀。
                 watcher::get_watch_manager().unwatch_all();
-                let cfg = db::load_config().unwrap_or_default();
                 // 退出守卫的可取消标志：正常退出流程走到 app.exit 后置 true，
                 // 守卫线程发现后自行结束，不再强制杀进程。
                 let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -135,8 +231,16 @@ pub fn run() {
                 let app = app.handle().clone();
                 let mut rx = ipc_state.events.subscribe();
                 tauri::async_runtime::spawn(async move {
-                    while let Ok(ev) = rx.recv().await {
-                        process::delegate::normalize_event(&app, &ev);
+                    loop {
+                        // 与 forward_to_frontend 一致：Lagged 只丢弃本轮，不能退出循环，
+                        // 否则一次日志风暴就会让 service://log / status 永久失联。
+                        match rx.recv().await {
+                            Ok(ev) => process::delegate::normalize_event(&app, &ev),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                                log::warn!("服务事件归一 lagged，丢弃 {n} 条");
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
                     }
                 });
             }
@@ -252,6 +356,68 @@ pub fn run() {
                 }
             });
 
+            // 系统托盘：主界面 / 停止全部 / 退出；配合 close_to_tray 实现关窗驻留
+            #[cfg(desktop)]
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{
+                    MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+                };
+
+                let open_i =
+                    MenuItem::with_id(app, "tray_open", "打开主界面", true, None::<&str>)?;
+                let stop_i = MenuItem::with_id(
+                    app,
+                    "tray_stop_all",
+                    "停止全部服务",
+                    true,
+                    None::<&str>,
+                )?;
+                let quit_i =
+                    MenuItem::with_id(app, "tray_quit", "退出 JavaBoot", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&open_i, &stop_i, &quit_i])?;
+
+                let _tray = TrayIconBuilder::with_id("javaboot-tray")
+                    .icon(app.default_window_icon().cloned().ok_or_else(|| {
+                        crate::error::AppError::Other("应用图标缺失，无法创建托盘".into())
+                    })?)
+                    .tooltip("JavaBoot Launcher")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "tray_open" => show_main_window(app),
+                        "tray_stop_all" => {
+                            let app_c = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Err(e) =
+                                    process::get_manager().stop_all(app_c.clone()).await
+                                {
+                                    log::warn!("托盘停止全部服务失败: {}", e);
+                                }
+                            });
+                        }
+                        "tray_quit" => {
+                            watcher::get_watch_manager().unwatch_all();
+                            request_exit(app);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        // 左键单击：显示/聚焦主窗口（Windows 习惯）
+                        if matches!(
+                            event,
+                            TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            }
+                        ) {
+                            show_main_window(tray.app_handle());
+                        }
+                    })
+                    .build(app)?;
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -297,6 +463,22 @@ pub fn run() {
             commands::open_in_browser,
             commands::detect_jdks,
             commands::detect_mavens,
+            // 端口工具
+            commands::list_listening_ports,
+            commands::kill_process_by_pid,
+            // 诊断包
+            commands::collect_diagnostics,
+            commands::export_diagnostics,
+            // JVM 诊断
+            commands::run_jvm_diagnostic,
+            // 配置导入/导出
+            commands::export_config,
+            commands::import_config,
+            // 开机自启（注册表）
+            commands::get_autostart,
+            commands::set_autostart,
+            // 瀑布图
+            commands::get_startup_waterfall,
             // daemon (IPC 代理)
             commands::daemon_connected,
             commands::daemon_hello,
@@ -316,7 +498,12 @@ pub fn run() {
             update::install_update,
             update::cancel_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+
+    // 不用 expect：事件循环异常退出时至少留下日志，并让上层有机会做清理，
+    // 而不是以 panic 形式直接崩溃（绕过 stop_all / Job Object 收尾）。
+    if let Err(e) = run_result {
+        log::error!("Tauri 应用运行异常退出: {e}");
+    }
 }
 

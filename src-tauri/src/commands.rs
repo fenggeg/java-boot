@@ -1,7 +1,12 @@
 //! Tauri 命令入口：按职责拆分为子模块，对外保持 commands::* 路径不变。
+pub mod autostart;
 pub mod config;
+pub mod config_io;
 pub mod daemon;
+pub mod diagnostics;
 pub mod fs_util;
+pub mod jvm_diag;
+pub mod port_tools;
 pub mod process;
 pub mod project;
 pub mod run_data;
@@ -9,9 +14,14 @@ pub mod service;
 pub mod tools;
 pub mod util;
 
+pub use autostart::*;
 pub use config::*;
+pub use config_io::*;
 pub use daemon::*;
+pub use diagnostics::*;
 pub use fs_util::*;
+pub use jvm_diag::*;
+pub use port_tools::*;
 pub use process::*;
 pub use project::*;
 pub use run_data::*;

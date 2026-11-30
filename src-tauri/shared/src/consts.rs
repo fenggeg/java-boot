@@ -31,6 +31,13 @@ pub const READY_TIMEOUT_SECS: u64 = 300;
 pub const LOG_FLUSH_INTERVAL_MS: u64 = 200;
 pub const LOG_FLUSH_THRESHOLD: usize = 500;
 
+/// 日志采集通道容量（有界，提供背压）：管道读线程 → 攒批任务。
+/// 8192 条约覆盖数秒的高频输出；写满时读线程 `send().await` 等待，避免内存无界增长。
+pub const LOG_CHANNEL_CAPACITY: usize = 8192;
+
+/// daemon 本地 IPC 鉴权 token 文件名（位于 daemon 数据目录）。
+pub const AUTH_TOKEN_FILE: &str = "auth.token";
+
 /// 日志保留策略。
 pub const LOG_RETENTION_DAYS: i64 = 14;
 pub const LOG_RUN_MAX_BYTES: i64 = 50 * 1024 * 1024;

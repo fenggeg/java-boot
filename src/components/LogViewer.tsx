@@ -1,61 +1,21 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
-import {App, Dropdown, Input, Segmented, Tooltip} from "antd";
+import {App, Input, Segmented, Tooltip} from "antd";
 import {ArrowDown, ChevronLeft, Clear, Pause, Play2, Search, Terminal} from "./Icons";
 import {useStore} from "../store";
 import type {LogLine} from "../types";
+import {
+  LINE_HEIGHT,
+  OVERSCAN,
+  classifyLine,
+  matchLevel,
+  renderLine,
+  sourceClass,
+  type LogLevel,
+} from "../utils/logLines";
+import LogContextMenu, {type LogContextMenuState, type LogContextAction} from "./LogContextMenu";
 
 interface Props {
   serviceId: string | null;
-}
-
-type LogLevel = "all" | "info" | "warn" | "error";
-
-// 预编译日志分类正则，避免 classifyLine 每行调用时重复创建 RegExp 对象
-const ERROR_RE = /\b(error|exception|fail(ed)?|fatal)\b/;
-const WARN_RE = /\b(warn(ing)?)\b/;
-
-function classifyLine(line: string): "info" | "warn" | "error" {
-  const lower = line.toLowerCase();
-  if (ERROR_RE.test(lower)) return "error";
-  if (WARN_RE.test(lower)) return "warn";
-  return "info";
-}
-
-function matchLevel(line: string, level: LogLevel): boolean {
-  if (level === "all") return true;
-  return classifyLine(line) === level;
-}
-
-function sourceClass(source: string): string {
-  if (source.includes("mvn")) return "mvn";
-  return "app";
-}
-
-const LINE_HEIGHT = 19;
-const OVERSCAN = 30;
-
-/** 渲染单行日志时，高亮搜索匹配片段 */
-function renderLine(text: string, regex: RegExp | null): React.ReactNode {
-  if (!regex) return text;
-  const parts: React.ReactNode[] = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  // 重置 regex lastIndex（全局 g flag）
-  regex.lastIndex = 0;
-  let i = 0;
-  while ((m = regex.exec(text)) !== null) {
-    if (m.index > last) parts.push(text.slice(last, m.index));
-    parts.push(
-      <mark className="log-highlight" key={i++}>
-        {m[0]}
-      </mark>
-    );
-    last = m.index + m[0].length;
-    // 防止零宽匹配死循环
-    if (m[0] === "") regex.lastIndex++;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return parts;
 }
 
 export default function LogViewer({ serviceId }: Props) {
@@ -74,11 +34,7 @@ export default function LogViewer({ serviceId }: Props) {
   // 当前高亮的搜索匹配索引（从 0 开始）
   const [matchIdx, setMatchIdx] = useState(0);
   // 日志右键菜单
-  const [logContextMenu, setLogContextMenu] = useState<{
-    x: number;
-    y: number;
-    selectedText: string;
-  } | null>(null);
+  const [logContextMenu, setLogContextMenu] = useState<LogContextMenuState | null>(null);
   const { message } = App.useApp();
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -126,8 +82,8 @@ export default function LogViewer({ serviceId }: Props) {
     });
   }, [logs, level, search, useRegex, searchRegex, logFlushTick]);
 
-  // 日志右键菜单处理（需在 filtered 定义之后，因为 copyAll 引用 filtered）
-  const handleLogContextAction = useCallback((action: string) => {
+  // 日志右键菜单动作（需在 filtered 定义之后，因为 copyAll 引用 filtered）
+  const handleLogContextAction = useCallback((action: LogContextAction) => {
     const sel = window.getSelection();
     switch (action) {
       case "copy":
@@ -144,24 +100,16 @@ export default function LogViewer({ serviceId }: Props) {
           message.success("已复制全部日志");
         }).catch(() => {});
         break;
-      case "selectAll":
-        if (containerRef.current) {
-          const range = document.createRange();
-          range.selectNodeContents(containerRef.current);
-          sel?.removeAllRanges();
-          sel?.addRange(range);
-        }
-        break;
-      case "clear":
-        clearLog(serviceId!);
-        message.success("已清空日志");
-        break;
       case "search":
         // 在搜索框中填充选中文本
         if (logContextMenu?.selectedText) {
           setSearch(logContextMenu.selectedText);
           setUseRegex(false);
         }
+        break;
+      case "clear":
+        clearLog(serviceId!);
+        message.success("已清空日志");
         break;
     }
     closeLogContextMenu();
@@ -241,10 +189,32 @@ export default function LogViewer({ serviceId }: Props) {
   //   依赖不变不会触发，会停留在上一个服务的滚动位置）
   useEffect(() => {
     setAutoScroll(true);
-    setLevel("all");
-    setSearch("");
-    setUseRegex(false);
     setMatchIdx(0);
+    // 恢复该服务上次使用的过滤条件（日志过滤规则持久化）
+    let restored = false;
+    if (serviceId) {
+      try {
+        const saved = localStorage.getItem(`jb:logfilter:${serviceId}`);
+        if (saved) {
+          const f = JSON.parse(saved) as {
+            level?: LogLevel;
+            search?: string;
+            useRegex?: boolean;
+          };
+          setLevel(f.level ?? "all");
+          setSearch(f.search ?? "");
+          setUseRegex(!!f.useRegex);
+          restored = true;
+        }
+      } catch {
+        /* 损坏的缓存忽略，回退默认 */
+      }
+    }
+    if (!restored) {
+      setLevel("all");
+      setSearch("");
+      setUseRegex(false);
+    }
     // 双 rAF：等待新服务的虚拟列表按新数据完成布局后再滚动到底
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
@@ -261,6 +231,19 @@ export default function LogViewer({ serviceId }: Props) {
       cancelAnimationFrame(raf2);
     };
   }, [serviceId]);
+
+  // 过滤条件变化时持久化到 localStorage（按服务记忆）
+  useEffect(() => {
+    if (!serviceId) return;
+    try {
+      localStorage.setItem(
+        `jb:logfilter:${serviceId}`,
+        JSON.stringify({ level, search, useRegex }),
+      );
+    } catch {
+      /* 配额满等异常静默忽略 */
+    }
+  }, [serviceId, level, search, useRegex]);
 
   if (!serviceId) {
     return (
@@ -466,54 +449,11 @@ export default function LogViewer({ serviceId }: Props) {
       </div>
       {/* 日志右键菜单 */}
       {logContextMenu && (
-        <Dropdown
-          open={true}
-          trigger={["contextMenu"]}
-          onOpenChange={(open) => { if (!open) closeLogContextMenu(); }}
-          menu={{
-            items: [
-              {
-                key: "copy",
-                label: "复制选中",
-                disabled: !logContextMenu.selectedText,
-                onClick: () => handleLogContextAction("copy"),
-              },
-              {
-                key: "copyAll",
-                label: "复制全部日志",
-                onClick: () => handleLogContextAction("copyAll"),
-              },
-              { type: "divider" as const },
-              {
-                key: "search",
-                label: "搜索选中内容",
-                disabled: !logContextMenu.selectedText,
-                onClick: () => handleLogContextAction("search"),
-              },
-              { type: "divider" as const },
-              {
-                key: "clear",
-                label: "清空日志",
-                danger: true,
-                onClick: () => handleLogContextAction("clear"),
-              },
-            ],
-          }}
-        >
-          <div
-            style={{
-              position: "fixed",
-              left: logContextMenu.x,
-              top: logContextMenu.y,
-              // 锚点必须非 0 尺寸：0x0 的 fixed 元素会被 rc-trigger 判定为
-              // 不可见（offsetParent 为 null 且宽高为 0），导致弹层永不对齐、菜单无法显示
-              width: 1,
-              height: 1,
-              opacity: 0,
-              pointerEvents: "none",
-            }}
-          />
-        </Dropdown>
+        <LogContextMenu
+          menu={logContextMenu}
+          onAction={handleLogContextAction}
+          onClose={closeLogContextMenu}
+        />
       )}
     </div>
   );

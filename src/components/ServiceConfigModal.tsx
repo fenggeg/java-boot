@@ -1,132 +1,18 @@
 import {useEffect, useMemo, useReducer, useState} from "react";
-import {App, Button, Divider, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Tooltip} from "antd";
-import {Plus, Settings, Trash} from "./Icons";
+import {App, Divider, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Tooltip} from "antd";
+import {Settings} from "./Icons";
 import * as api from "../api";
 import {useStore} from "../store";
 import type {Service} from "../types";
-
-interface Props {
-  service: Service | null;
-  onClose: () => void;
-  onSaved: () => void;
-}
-
-// ── JVM 内存预设 ─────────────────────────────────────────────
-const MEM_PRESETS: { label: string; xms: number; xmx: number; desc: string }[] = [
-  { label: "轻量", xms: 128, xmx: 256, desc: "轻量服务 / 工具类" },
-  { label: "标准", xms: 256, xmx: 512, desc: "默认推荐 · 单体应用" },
-  { label: "较大", xms: 512, xmx: 1024, desc: "中等流量 / 多模块" },
-  { label: "大型", xms: 1024, xmx: 2048, desc: "高负载 / 微服务聚合" },
-];
-const DEFAULT_PRESET_IDX = 1;
-
-// ── 可视化参数 token 定义 ────────────────────────────────────
-// 这些参数会被智能提取/合成，剩余的无法识别的进入"高级参数"框
-interface PortConfig { enabled: boolean; port: number | null }
-interface DebugConfig { enabled: boolean; port: number | null; suspend: boolean }
-
-// 端口正则：--server.port=8080 或 -Dserver.port=8080
-const PORT_RE = /(?:^|\s)(?:--server\.port=|-Dserver\.port=)(\d{2,5})(?=\s|$)/;
-// debug 正则：-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005
-const DEBUG_RE = /-agentlib:jdwp=[^\s]+address=(?:\*:)?(\d+)/;
-const DEBUG_SUSPEND_RE = /suspend=y/;
-
-// ── 解析 / 合成 ──────────────────────────────────────────────
-
-/** 从 maven_opts 字符串中分离所有可视化参数与剩余参数 */
-function parseAll(raw: string | null | undefined) {
-  const opts = (raw ?? "").trim();
-  if (!opts) {
-    return {
-      xms: null as number | null, xmx: null as number | null,
-      port: { enabled: false, port: null } as PortConfig,
-      debug: { enabled: false, port: 5005, suspend: false } as DebugConfig,
-      rest: "",
-    };
-  }
-
-  // 提取端口
-  let port: PortConfig = { enabled: false, port: null };
-  const portMatch = opts.match(PORT_RE);
-  if (portMatch) {
-    port = { enabled: true, port: parseInt(portMatch[1]!) };
-  }
-
-  // 提取 debug
-  let debug: DebugConfig = { enabled: false, port: 5005, suspend: false };
-  const debugMatch = opts.match(DEBUG_RE);
-  if (debugMatch) {
-    debug = {
-      enabled: true,
-      port: parseInt(debugMatch[1]!),
-      suspend: DEBUG_SUSPEND_RE.test(opts),
-    };
-  }
-
-  // 提取 Xms/Xmx
-  let xms: number | null = null;
-  let xmx: number | null = null;
-  const restTokens: string[] = [];
-
-  for (const tok of opts.split(/\s+/)) {
-    if (!tok) continue;
-    const m = tok.match(/^-Xms(\d+)([kmgKMG]?)$/);
-    const x = tok.match(/^-Xmx(\d+)([kmgKMG]?)$/);
-    if (m) { xms = toMb(parseInt(m[1]!), m[2]!); continue; }
-    if (x) { xmx = toMb(parseInt(x[1]!), x[2]!); continue; }
-    // 端口 / debug token 不进 rest
-    if (PORT_RE.test(tok) || tok.startsWith("-agentlib:jdwp")) continue;
-    restTokens.push(tok);
-  }
-
-  return { xms, xmx, port, debug, rest: restTokens.join(" ") };
-}
-
-function toMb(n: number, unit: string): number {
-  switch (unit.toLowerCase()) {
-    case "k": return Math.round(n / 1024);
-    case "g": return n * 1024;
-    default: return n;
-  }
-}
-
-function mbToArg(mb: number, kind: "ms" | "mx"): string {
-  return `-${kind === "ms" ? "Xms" : "Xmx"}${mb}m`;
-}
-
-function matchPreset(xms: number | null, xmx: number | null): number {
-  for (let i = 0; i < MEM_PRESETS.length; i++) {
-    const preset = MEM_PRESETS[i]!;
-    if (preset.xms === xms && preset.xmx === xmx) return i;
-  }
-  return -1;
-}
-
-/** 根据各可视化配置合成最终 maven_opts */
-function buildMavenOpts(
-  xms: number | null, xmx: number | null,
-  port: PortConfig, debug: DebugConfig, rest: string
-): string {
-  const parts: string[] = [];
-  // JVM 参数区（-X / -D）
-  if (xms && xms > 0) parts.push(mbToArg(xms, "ms"));
-  if (xmx && xmx > 0) parts.push(mbToArg(xmx, "mx"));
-  if (port.enabled && port.port) {
-    parts.push(`-Dserver.port=${port.port}`);
-  }
-  if (debug.enabled && debug.port) {
-    parts.push(
-      `-agentlib:jdwp=transport=dt_socket,server=y,suspend=${debug.suspend ? "y" : "n"},address=*:${debug.port}`
-    );
-  }
-  // 应用参数区（-- 开头，放 classpath 之后）
-  const restTrim = rest.trim();
-  if (restTrim) parts.push(restTrim);
-  return parts.join(" ");
-}
-
-// ── 覆盖属性 & 环境变量：公共逻辑已提取到 utils/envVars.ts ──
-
+import {
+  MEM_PRESETS,
+  DEFAULT_PRESET_IDX,
+  parseAll,
+  matchPreset,
+  buildMavenOpts,
+  type PortConfig,
+  type DebugConfig,
+} from "../utils/jvmOpts";
 import {
   parseOverrideProperties,
   serializeOverrideProperties,
@@ -135,10 +21,13 @@ import {
   type OverrideEntry,
   type EnvVarEntry,
 } from "../utils/envVars";
+import KvEditor from "./KvEditor";
 
-// ID 生成（用于新增行，确保跨组件唯一）
-function newOverrideId(): string { return `ovr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
-function newEnvVarId(): string { return `env-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
+interface Props {
+  service: Service | null;
+  onClose: () => void;
+  onSaved: () => void;
+}
 
 // ── useReducer 状态管理 ───────────────────────────────────────
 
@@ -533,50 +422,13 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
           Spring Boot 优先级高于 application.yml。常用于覆盖注册中心 IP、数据源、日志级别等。
         </div>
 
-        {/* 覆盖属性 key-value 编辑器 */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {cfg.overrides.map((item) => (
-            <div key={item.id} style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <Input
-                placeholder="key，如 spring.cloud.nacos.discovery.ip"
-                value={item.key}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  dispatch({ type: "set_overrides", value: cfg.overrides.map((x) => (x.id === item.id ? { ...x, key: v } : x)) });
-                }}
-                style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-              <span style={{ color: "var(--text-3)", fontSize: 12 }}>=</span>
-              <Input
-                placeholder="value，如 192.168.1.100"
-                value={item.value}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  dispatch({ type: "set_overrides", value: cfg.overrides.map((x) => (x.id === item.id ? { ...x, value: v } : x)) });
-                }}
-                style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-              <Button
-                size="small"
-                type="text"
-                danger
-                onClick={() => dispatch({ type: "set_overrides", value: cfg.overrides.filter((x) => x.id !== item.id) })}
-                style={{ flexShrink: 0, padding: "0 6px" }}
-              >
-                <Trash size={13} />
-              </Button>
-            </div>
-          ))}
-          <Button
-            size="small"
-            type="dashed"
-            block
-            onClick={() => dispatch({ type: "set_overrides", value: [...cfg.overrides, { id: newOverrideId(), key: "", value: "" }] })}
-            style={{ marginTop: 2 }}
-          >
-            <Plus size={12} /> 添加属性
-          </Button>
-        </div>
+        <KvEditor
+          entries={cfg.overrides}
+          onChange={(v) => dispatch({ type: "set_overrides", value: v })}
+          keyPlaceholder="key，如 spring.cloud.nacos.discovery.ip"
+          valuePlaceholder="value，如 192.168.1.100"
+          addText="添加属性"
+        />
 
         <Divider style={{ marginTop: 16, marginBottom: 12 }}>环境变量</Divider>
 
@@ -585,50 +437,14 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
           服务级配置会覆盖项目级同名变量；也可覆盖 Launcher 内置的 JAVA_HOME / MAVEN_HOME / PATH 等。
         </div>
 
-        {/* 环境变量 key-value 编辑器 */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {cfg.envVars.map((item) => (
-            <div key={item.id} style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <Input
-                placeholder="key，如 FOO"
-                value={item.key}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  dispatch({ type: "set_envVars", value: cfg.envVars.map((x) => (x.id === item.id ? { ...x, key: v } : x)) });
-                }}
-                style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-              <span style={{ color: "var(--text-3)", fontSize: 12 }}>=</span>
-              <Input
-                placeholder="value，如 bar"
-                value={item.value}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  dispatch({ type: "set_envVars", value: cfg.envVars.map((x) => (x.id === item.id ? { ...x, value: v } : x)) });
-                }}
-                style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-              <Button
-                size="small"
-                type="text"
-                danger
-                onClick={() => dispatch({ type: "set_envVars", value: cfg.envVars.filter((x) => x.id !== item.id) })}
-                style={{ flexShrink: 0, padding: "0 6px" }}
-              >
-                <Trash size={13} />
-              </Button>
-            </div>
-          ))}
-          <Button
-            size="small"
-            type="dashed"
-            block
-            onClick={() => dispatch({ type: "set_envVars", value: [...cfg.envVars, { id: newEnvVarId(), key: "", value: "" }] })}
-            style={{ marginTop: 2 }}
-          >
-            <Plus size={12} /> 添加环境变量
-          </Button>
-        </div>
+        <KvEditor
+          entries={cfg.envVars}
+          onChange={(v) => dispatch({ type: "set_envVars", value: v })}
+          keyPlaceholder="key，如 FOO"
+          valuePlaceholder="value，如 bar"
+          addText="添加环境变量"
+          secretToggle
+        />
 
         {/* 最终合成预览 */}
         <div

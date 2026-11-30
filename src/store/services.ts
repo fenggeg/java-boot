@@ -10,6 +10,7 @@ const DEFAULT_CONFIG = {
   log_buffer_lines: 10000,
   stop_all_on_exit: true,
   dev_lazy_init: false,
+  close_to_tray: false,
 } as const;
 
 export const createServicesSlice: StateCreator<

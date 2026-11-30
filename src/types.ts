@@ -152,6 +152,63 @@ export interface AppConfig {
   stop_all_on_exit: boolean;
   /** dev_mode 下注入 -Dspring.main.lazy-initialization=true 加速启动 */
   dev_lazy_init: boolean;
+  /** 关闭窗口时最小化到托盘而不是退出 */
+  close_to_tray: boolean;
+}
+
+// ============================ 端口工具 ============================
+
+/** LISTENING 端口占用（含占用进程名） */
+export interface PortOwner {
+  port: number;
+  pid: number;
+  processName: string;
+}
+
+// ============================ 启动瀑布 ============================
+
+/** 启动瀑布单阶段耗时（env/strategy/build/classpath/main_class/spawn/ready） */
+export interface PhaseTiming {
+  phase: string;
+  startMs: number;
+  durMs: number;
+}
+
+/** 瀑布阶段中文名（未知阶段原样显示） */
+export const PHASE_LABEL: Record<string, string> = {
+  env: "环境解析",
+  strategy: "构建策略",
+  build: "编译",
+  classpath: "类路径",
+  main_class: "主类探测",
+  spawn: "进程启动",
+  ready: "就绪等待",
+};
+
+// ============================ JVM 诊断 ============================
+
+export type JvmDiagTool =
+  | "thread_dump"
+  | "jmap_histo"
+  | "jcmd_gc"
+  | "jcmd_vm"
+  | "jinfo_sysprops";
+
+export interface JvmDiagResult {
+  tool: string;
+  output: string;
+  pid: number;
+  toolExe: string;
+}
+
+// ============================ 配置导入/导出 ============================
+
+/** 配置导入结果统计 */
+export interface ImportReport {
+  projectsCreated: number;
+  servicesCreated: number;
+  servicesUpdated: number;
+  servicesSkipped: number;
 }
 
 export interface ScannedModule {

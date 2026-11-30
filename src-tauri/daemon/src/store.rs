@@ -7,6 +7,7 @@
 //! `parking_lot::Mutex<Connection>` 包住，使 `Store: Send + Sync`，
 //! 可整体放进 `Arc` 供各服务共享。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,6 +24,9 @@ pub const DB_FILE: &str = "daemon.db";
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// 每个 run 已落库的日志字节数（近似：body.len()+1）。
+    /// 用于在写入时低成本判断是否超过 `LOG_RUN_MAX_BYTES`，避免每条都 `SUM()`。
+    run_bytes: Mutex<HashMap<i64, i64>>,
 }
 
 impl Store {
@@ -38,7 +42,10 @@ impl Store {
              PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Arc::new(Store { conn: Mutex::new(conn) }))
+        Ok(Arc::new(Store {
+            conn: Mutex::new(conn),
+            run_bytes: Mutex::new(HashMap::new()),
+        }))
     }
 
     /// daemon 默认数据目录：`%LOCALAPPDATA%\javaboot-daemon`。
@@ -158,34 +165,137 @@ impl Store {
         Ok(())
     }
 
-    fn _assign_log_file(&self, run_id: i64, log_file: &str) -> Result<()> {
-        self.conn.lock().execute(
-            "UPDATE process_spec SET log_file = ?1 WHERE run_id = ?2",
-            params![log_file, run_id],
-        )?;
-        Ok(())
-    }
-
     fn _write_logs(&self, lines: &[LogLine]) -> Result<()> {
         if lines.is_empty() {
             return Ok(());
         }
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached(
-            "INSERT OR IGNORE INTO service_log (run_id, seq, ts, stream, level, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?;
+        // 单事务批量写入：500 条/批时可减少 2 个数量级的 fsync 次数。
+        {
+            let conn = self.conn.lock();
+            let tx = conn.unchecked_transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO service_log (run_id, seq, ts, stream, level, body)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?;
+                for l in lines {
+                    stmt.execute(params![
+                        l.run_id,
+                        l.seq,
+                        l.ts,
+                        stream_str(l.stream),
+                        l.level,
+                        l.body,
+                    ])?;
+                }
+            }
+            tx.commit()?;
+        }
+
+        // 字节账本 + 超限裁剪（ADR：单 run > 50MB 保留首尾各 5MB）。
+        let mut per_run: HashMap<i64, i64> = HashMap::new();
         for l in lines {
-            stmt.execute(params![
-                l.run_id,
-                l.seq,
-                l.ts,
-                stream_str(l.stream),
-                l.level,
-                l.body,
-            ])?;
+            *per_run.entry(l.run_id).or_insert(0) += l.body.len() as i64 + 1;
+        }
+        let mut bytes = self.run_bytes.lock();
+        for (run_id, delta) in per_run {
+            let total = bytes
+                .entry(run_id)
+                .or_insert_with(|| self._run_bytes(run_id).unwrap_or(0));
+            *total += delta;
+            if *total > jb_core::consts::LOG_RUN_MAX_BYTES {
+                match self._truncate_run(run_id) {
+                    Ok(new_total) => {
+                        log::info!(
+                            "run {run_id} 日志超过 {}MB，已裁剪中间段（保留首尾各 {}MB）",
+                            jb_core::consts::LOG_RUN_MAX_BYTES / 1024 / 1024,
+                            jb_core::consts::LOG_RUN_KEEP_HEAD_TAIL_BYTES / 1024 / 1024
+                        );
+                        bytes.insert(run_id, new_total);
+                    }
+                    Err(e) => log::warn!("run {run_id} 日志裁剪失败: {e}"),
+                }
+            }
         }
         Ok(())
+    }
+
+    /// 统计某个 run 的日志字节数（首次使用 / 账本丢失时校准）。
+    fn _run_bytes(&self, run_id: i64) -> Result<i64> {
+        let conn = self.conn.lock();
+        let n: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(LENGTH(body) + 1), 0) FROM service_log WHERE run_id = ?1",
+            params![run_id],
+            |r| r.get(0),
+        )?;
+        Ok(n)
+    }
+
+    /// 裁剪单个 run 的中间日志，保留首尾各 `LOG_RUN_KEEP_HEAD_TAIL_BYTES`，
+    /// 并在中间插入一条 `[TRUNCATED]` 标记。返回裁剪后的近似字节数。
+    fn _truncate_run(&self, run_id: i64) -> Result<i64> {
+        let keep = jb_core::consts::LOG_RUN_KEEP_HEAD_TAIL_BYTES;
+        let conn = self.conn.lock();
+
+        // 用窗口函数求「累计字节 ≤ keep」的首段边界与尾段边界。
+        let head_seq: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM (
+                     SELECT seq, SUM(LENGTH(body) + 1) OVER (ORDER BY seq ASC) AS cum
+                     FROM service_log WHERE run_id = ?1
+                 ) WHERE cum <= ?2 ORDER BY seq DESC LIMIT 1",
+                params![run_id, keep],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let tail_seq: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM (
+                     SELECT seq, SUM(LENGTH(body) + 1) OVER (ORDER BY seq DESC) AS cum
+                     FROM service_log WHERE run_id = ?1
+                 ) WHERE cum <= ?2 ORDER BY seq ASC LIMIT 1",
+                params![run_id, keep],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let (Some(head), Some(tail)) = (head_seq, tail_seq) else {
+            // 数据量不足/查询失败：保持现状，等下一批再试。
+            return self._run_bytes_locked(&conn, run_id);
+        };
+        if head + 1 >= tail {
+            // 首尾已相邻，没有可裁剪的中间段。
+            return self._run_bytes_locked(&conn, run_id);
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM service_log WHERE run_id = ?1 AND seq > ?2 AND seq < ?3",
+            params![run_id, head, tail],
+        )?;
+        // 在被删区间起点插入标记（seq 使用 head+1，已被删除）。
+        tx.execute(
+            "INSERT OR IGNORE INTO service_log (run_id, seq, ts, stream, level, body)
+             VALUES (?1, ?2, ?3, 'stdout', NULL, ?4)",
+            params![
+                run_id,
+                head + 1,
+                jb_core::model::now_ms(),
+                "[TRUNCATED] 单次运行日志超过 50MB，已保留首尾各约 5MB；更早的中间内容已丢弃。"
+            ],
+        )?;
+        tx.commit()?;
+        self._run_bytes_locked(&conn, run_id)
+    }
+
+    /// 调用方已持有 `conn` 锁时的字节统计。
+    fn _run_bytes_locked(&self, conn: &Connection, run_id: i64) -> Result<i64> {
+        let n: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(LENGTH(body) + 1), 0) FROM service_log WHERE run_id = ?1",
+            params![run_id],
+            |r| r.get(0),
+        )?;
+        Ok(n)
     }
 
     fn _tail(&self, run_id: i64, after_seq: i64, limit: usize) -> Result<(i64, Vec<LogLine>)> {
@@ -245,15 +355,6 @@ impl Store {
             })
         })?;
         rows.next().transpose().map_err(Error::from)
-    }
-
-    fn _run_count_active(&self) -> Result<i64> {
-        let n: i64 = self.conn.lock().query_row(
-            "SELECT COUNT(*) FROM service_run WHERE exit_at IS NULL",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(n)
     }
 
     fn _cleanup(&self, retention_days: i64) -> Result<()> {
@@ -366,12 +467,6 @@ impl Store {
             .map_err(|e| Error::Other(format!("结束 run 任务失败: {e}")))?
     }
 
-    pub async fn assign_log_file(self: Arc<Self>, run_id: i64, log_file: String) -> Result<()> {
-        spawn_blocking(move || self._assign_log_file(run_id, &log_file))
-            .await
-            .map_err(|e| Error::Other(format!("写日志文件任务失败: {e}")))?
-    }
-
     pub async fn write_logs(self: Arc<Self>, lines: Vec<LogLine>) -> Result<()> {
         spawn_blocking(move || self._write_logs(&lines))
             .await
@@ -388,12 +483,6 @@ impl Store {
         spawn_blocking(move || self._get_spec(run_id))
             .await
             .map_err(|e| Error::Other(format!("读取 spec 任务失败: {e}")))?
-    }
-
-    pub async fn run_count_active(self: Arc<Self>) -> Result<i64> {
-        spawn_blocking(move || self._run_count_active())
-            .await
-            .map_err(|e| Error::Other(format!("统计 run 任务失败: {e}")))?
     }
 
     pub async fn cleanup(self: Arc<Self>, retention_days: i64) -> Result<()> {
@@ -425,13 +514,6 @@ impl Store {
             .await
             .map_err(|e| Error::Other(format!("写扫描缓存失败: {e}")))?
     }
-}
-
-/// 保留首尾策略用到的截取：把超限 run 的日志压缩成 `[TRUNCATED]`（后继 P0 定时任务用到）。
-#[allow(dead_code)]
-fn truncate_logs(_lines: &mut Vec<LogLine>, _keep: i64) {
-    // 预留：单 run > 50MB 时保留首尾 5MB，中间替换为 `[TRUNCATED]`。
-    // flusher 在写库前调用。
 }
 
 fn lim(v: usize, max: usize) -> usize {
@@ -519,7 +601,6 @@ mod tests {
         let run_id = s.clone().insert_run("p".into(), "m".into()).await.unwrap();
         s.clone().set_run_pid(run_id, 1234).await.unwrap();
         s.clone().finish_run(run_id, 0).await.unwrap();
-        assert_eq!(s.clone().run_count_active().await.unwrap(), 0);
         // 幂等：重复 finish 不报错
         s.clone().finish_run(run_id, 1).await.unwrap();
     }

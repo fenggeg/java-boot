@@ -33,8 +33,8 @@ struct MirrorInfo {
 }
 
 pub struct LogPipeline {
-    /// 子进程管道 reader 写入入口。
-    pub tx: mpsc::UnboundedSender<LogLine>,
+    /// 子进程管道 reader 写入入口（有界，提供背压）。
+    pub tx: mpsc::Sender<LogLine>,
     /// 实时事件广播（客户端订阅 `log.append`）。
     pub events: broadcast::Sender<LogLine>,
     store: Arc<Store>,
@@ -45,7 +45,8 @@ pub struct LogPipeline {
 impl LogPipeline {
     /// 创建管线并启动后台攒批任务。
     pub fn spawn(store: Arc<Store>) -> Arc<Self> {
-        let (tx, rx) = mpsc::unbounded_channel::<LogLine>();
+        // 有界通道：防止日志爆发时内存无界增长；满时读线程会背压到子进程。
+        let (tx, rx) = mpsc::channel::<LogLine>(C::LOG_CHANNEL_CAPACITY);
         let (events, _) = broadcast::channel::<LogLine>(8192);
         let pipe = Arc::new(LogPipeline {
             tx,
@@ -75,7 +76,7 @@ impl LogPipeline {
         path
     }
 
-    async fn drain_loop(&self, mut rx: mpsc::UnboundedReceiver<LogLine>) {
+    async fn drain_loop(&self, mut rx: mpsc::Receiver<LogLine>) {
         let mut buf: Vec<LogLine> = Vec::new();
         loop {
             let timer = tokio::time::sleep(std::time::Duration::from_millis(C::LOG_FLUSH_INTERVAL_MS));
@@ -124,32 +125,53 @@ impl LogPipeline {
     }
 
     /// 阻塞线程内执行：把一批日志 append 到各自镜像文件。
+    ///
+    /// 优化：先按 run_id 分组，再为每个 run 只做一次目录创建 / 路径拼接 / 取句柄，
+    /// 避免此前「逐行加锁 + 逐行拼路径」的 O(n) 锁竞争与字符串分配。
     fn write_mirror(
         files: &Arc<MirrorMap>,
         infos: &Arc<MirrorInfoMap>,
         lines: &[LogLine],
     ) {
-        let info_guard = infos.lock();
-        for l in lines {
-            let Some(info) = info_guard.get(&l.run_id) else {
-                continue;
+        let mut grouped: HashMap<i64, Vec<&str>> = HashMap::new();
+        {
+            let info_guard = infos.lock();
+            for l in lines {
+                if info_guard.contains_key(&l.run_id) {
+                    grouped.entry(l.run_id).or_default().push(&l.body);
+                }
+            }
+        }
+        if grouped.is_empty() {
+            return;
+        }
+        let mut files_guard = files.lock();
+        for (run_id, bodies) in grouped {
+            let info = {
+                let info_guard = infos.lock();
+                let Some(info) = info_guard.get(&run_id) else {
+                    continue;
+                };
+                (info.dir.clone(), sanitize(&info.module))
             };
-            let _ = std::fs::create_dir_all(&info.dir);
-            let file_path = info.dir.join(format!("{}.log", sanitize(&info.module)));
-            let mut files_guard = files.lock();
-            if !files_guard.contains_key(&l.run_id) {
+            let (dir, module) = info;
+            let _ = std::fs::create_dir_all(&dir);
+            let file_path = dir.join(format!("{}.log", module));
+            if !files_guard.contains_key(&run_id) {
                 if let Ok(f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&file_path)
                 {
-                    files_guard.insert(l.run_id, f);
+                    files_guard.insert(run_id, f);
                 }
             }
-            let Some(f) = files_guard.get_mut(&l.run_id) else {
+            let Some(f) = files_guard.get_mut(&run_id) else {
                 continue;
             };
-            let _ = write_line(f, &l.body);
+            for body in bodies {
+                let _ = write_line(f, body);
+            }
         }
     }
 }

@@ -86,7 +86,9 @@ fn sample(
             *slot.lock() = (None, None);
             continue;
         };
-        let cpu = f32::clamp(proc.cpu_usage(), 0.0, 100.0);
+        // 保留 sysinfo 的原始语义：单核 = 100%，N 核全满可超过 100%。
+        // 之前 clamp 到 100 会把「4 核打满」误报为「1 核打满」，资源面板失去区分度。
+        let cpu = proc.cpu_usage().max(0.0);
         // sysinfo Process::memory() 返回字节；换算为 MB。
         let mem_mb = proc.memory() as f64 / 1024.0 / 1024.0;
         *slot.lock() = (Some(cpu), Some(mem_mb));

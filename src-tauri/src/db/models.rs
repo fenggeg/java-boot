@@ -113,6 +113,8 @@ pub struct AppConfig {
     pub stop_all_on_exit: bool,
     /// dev_mode 下注入 -Dspring.main.lazy-initialization=true（加速 Spring 上下文启动）
     pub dev_lazy_init: bool,
+    /// 关闭主窗口 = 隐藏到系统托盘（true）而非退出应用
+    pub close_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -124,6 +126,7 @@ impl Default for AppConfig {
             log_buffer_lines: 10000,
             stop_all_on_exit: true,
             dev_lazy_init: false,
+            close_to_tray: false,
         }
     }
 }

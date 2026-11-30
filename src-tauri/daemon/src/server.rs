@@ -150,7 +150,15 @@ async fn route(
 
     match req.method.as_str() {
         method::HELLO => {
-            let _h: HelloParams = parse_params(req)?;
+            let h: HelloParams = parse_params(req)?;
+            // 鉴权：token 不匹配则拒绝握手，后续所有方法都会被门禁挡下。
+            if !crate::auth::verify(&state.auth_token, h.auth_token.as_deref()) {
+                log::warn!("daemon.hello 鉴权失败（client_version={}）", h.client_version);
+                return Err(RpcError::new(
+                    ERR_UNAUTHORIZED,
+                    "鉴权失败：请确认 launcher 与 daemon 版本匹配，且可读取 auth.token",
+                ));
+            }
             handshake_done.store(true, std::sync::atomic::Ordering::SeqCst);
             serde_json::to_value(HelloResult {
                 daemon_version: C::DAEMON_VERSION.into(),

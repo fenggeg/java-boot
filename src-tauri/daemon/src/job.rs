@@ -8,9 +8,7 @@
 
 use windows::core::w;
 use windows::Win32::Foundation::BOOL;
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
-};
+use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
 use windows::Win32::System::Threading::{
     OpenProcess, TerminateProcess, PROCESS_ALL_ACCESS, PROCESS_TERMINATE,
 };
@@ -45,14 +43,6 @@ impl JobObject {
             let r = AssignProcessToJobObject(self.handle, h);
             let _ = windows::Win32::Foundation::CloseHandle(h);
             r?;
-            Ok(())
-        }
-    }
-
-    /// 终止 Job 内所有进程（整树）。须在 spawn_blocking 中调用。
-    pub fn terminate(&self) -> Result<()> {
-        unsafe {
-            TerminateJobObject(self.handle, 1)?;
             Ok(())
         }
     }

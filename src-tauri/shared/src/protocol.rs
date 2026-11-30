@@ -56,6 +56,8 @@ pub const ERR_INTERNAL_ERROR: i32 = -32603;
 /// 授权/版本不兼容等业务错误，取正数避免与标准段冲突。
 pub const ERR_HANDSHAKE_REQUIRED: i32 = 1001;
 pub const ERR_VERSION_INCOMPATIBLE: i32 = 1002;
+/// 握手 token 校验失败（daemon 侧鉴权）。
+pub const ERR_UNAUTHORIZED: i32 = 1003;
 
 // ---------------------------------------------------------------------------
 // 消息结构
@@ -202,6 +204,11 @@ impl IdSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloParams {
     pub client_version: String,
+    /// 本地 IPC 鉴权 token：daemon 启动时生成并写入
+    /// `%LOCALAPPDATA%\javaboot-daemon\auth.token`，同用户 launcher 读取后回传。
+    /// 旧版客户端不携带该字段时为 `None`，由服务端决定是否放行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
 }
 
 /// `daemon.hello` 返回（服务端 → 客户端）。UI 据此做版本协商。
