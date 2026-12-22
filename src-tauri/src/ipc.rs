@@ -197,7 +197,6 @@ async fn driver(
                     continue;
                 }
             };
-            backoff = Duration::from_millis(C::RECONNECT_BASE_MS);
             let (rd, mut wr) = tokio::io::split(pipe);
             let mut reader = BufReader::new(rd);
 
@@ -206,10 +205,13 @@ async fn driver(
                 Some(h) => h,
                 None => {
                     let _ = connected_tx.send(false);
-                    log::info!("握手失败，重连");
+                    log::warn!("daemon 握手失败，{}ms 后重试", backoff.as_millis());
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_millis(C::RECONNECT_MAX_MS));
                     continue;
                 }
             };
+            backoff = Duration::from_millis(C::RECONNECT_BASE_MS);
             hello_tx.send(Some(hello.clone())).ok();
             let _ = state.events.send(IpcEvent::Connected(hello));
             let _ = connected_tx.send(true);
@@ -304,8 +306,24 @@ fn read_daemon_auth_token() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// 握手超时：daemon 无响应或管道异常时不能在握手中永久挂起。
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// 握手：发送 hello，读取它唯一的响应。返回 HelloResult。
 async fn handshake(
+    wr: &mut tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeClient>,
+    reader: &mut BufReader<tokio::io::ReadHalf<tokio::net::windows::named_pipe::NamedPipeClient>>,
+) -> Option<HelloResult> {
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake_inner(wr, reader)).await {
+        Ok(result) => result,
+        Err(_) => {
+            log::warn!("daemon 握手超时（{}s）", HANDSHAKE_TIMEOUT.as_secs());
+            None
+        }
+    }
+}
+
+async fn handshake_inner(
     wr: &mut tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeClient>,
     reader: &mut BufReader<tokio::io::ReadHalf<tokio::net::windows::named_pipe::NamedPipeClient>>,
 ) -> Option<HelloResult> {
@@ -326,14 +344,62 @@ async fn handshake(
     }
     while let Some(Ok(l)) = next_line(reader).await {
         if let Ok(Message::Response(r)) = Message::from_line(&l) {
-            if r.id == 1 {
-                if let Some(v) = r.result {
-                    return serde_json::from_value::<HelloResult>(v).ok();
-                }
+            if r.id != 1 {
+                continue;
             }
+            // 错误响应（鉴权失败 / 旧版 daemon 不识别 hello 等）必须立即返回，
+            // 否则 daemon 保持连接等待下一条请求，客户端也在这里继续等下一行 → 永久挂起。
+            let Some(v) = r.result else {
+                let err = r.error.unwrap_or_else(|| RpcError::new(ERR_INTERNAL_ERROR, "握手失败"));
+                log::warn!("daemon 握手被拒绝: {}({})", err.code, err.message);
+                return None;
+            };
+            let hello = match serde_json::from_value::<HelloResult>(v) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("daemon hello 响应解析失败: {e}");
+                    return None;
+                }
+            };
+            // 协议版本兼容性校验：不兼容的 daemon 直接拒绝，避免后续方法语义错位。
+            if hello.protocol_version != jb_core::consts::PROTOCOL_VERSION {
+                log::warn!(
+                    "daemon 协议版本不兼容: daemon={} client={}",
+                    hello.protocol_version,
+                    jb_core::consts::PROTOCOL_VERSION
+                );
+                return None;
+            }
+            if version_lt(CLIENT_VERSION, &hello.min_client_version) {
+                log::warn!(
+                    "launcher 版本 {} 低于 daemon 要求的最低版本 {}，请升级 launcher",
+                    CLIENT_VERSION,
+                    hello.min_client_version
+                );
+                return None;
+            }
+            return Some(hello);
         }
     }
     None
+}
+
+/// 语义化版本比较：a 是否比 b 旧（仅比较数字段，忽略前缀 v 与后缀）。
+fn version_lt(a: &str, b: &str) -> bool {
+    fn parts(v: &str) -> Vec<u64> {
+        v.trim_start_matches('v')
+            .split(['.', '-', '+'])
+            .map(|p| p.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap_or(0))
+            .collect()
+    }
+    let (pa, pb) = (parts(a), parts(b));
+    for i in 0..pa.len().max(pb.len()) {
+        let (x, y) = (pa.get(i).copied().unwrap_or(0), pb.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x < y;
+        }
+    }
+    false
 }
 
 async fn send_line(
@@ -501,5 +567,19 @@ pub fn spawn_daemon_process() -> std::io::Result<bool> {
             Ok(true)
         }
         Err(e) => Err(e),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::version_lt;
+
+    #[test]
+    fn version_comparison() {
+        assert!(version_lt("0.23.0", "0.24.0"));
+        assert!(version_lt("0.24.0", "0.24.1"));
+        assert!(!version_lt("0.24.0", "0.24.0"));
+        assert!(!version_lt("v0.25.0", "0.24.9"));
+        assert!(version_lt("0.9.0", "0.10.0"));
+        assert!(version_lt("1.0", "1.0.1"));
     }
 }

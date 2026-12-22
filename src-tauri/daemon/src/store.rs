@@ -41,7 +41,7 @@ impl Store {
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;",
         )?;
-        conn.execute_batch(SCHEMA)?;
+        migrate_schema(&conn)?;
         Ok(Arc::new(Store {
             conn: Mutex::new(conn),
             run_bytes: Mutex::new(HashMap::new()),
@@ -60,6 +60,30 @@ impl Store {
     pub fn default_db_path() -> PathBuf {
         Self::default_dir().join(DB_FILE)
     }
+}
+
+/// 当前 daemon 数据库 schema 版本（写入 `PRAGMA user_version`）。
+///
+/// 后续新增/修改表结构时：递增此值并在此处按 `version < N` 追加迁移步骤。
+const DAEMON_SCHEMA_VERSION: i64 = 1;
+
+/// 版本化迁移：新库建表；旧库按版本补迁移；高版本库拒绝打开防止降级损坏数据。
+fn migrate_schema(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > DAEMON_SCHEMA_VERSION {
+        return Err(Error::Other(format!(
+            "daemon 数据库版本 {} 高于当前支持的 {}，请升级 launcher/daemon",
+            version, DAEMON_SCHEMA_VERSION
+        )));
+    }
+    if version < 1 {
+        conn.execute_batch(SCHEMA)?;
+    }
+    // v1 之后的增量迁移写在这里（保持幂等，按版本顺序执行）。
+    if version < DAEMON_SCHEMA_VERSION {
+        conn.execute_batch(&format!("PRAGMA user_version = {}", DAEMON_SCHEMA_VERSION))?;
+    }
+    Ok(())
 }
 
 const SCHEMA: &str = r#"
@@ -462,9 +486,13 @@ impl Store {
     }
 
     pub async fn finish_run(self: Arc<Self>, run_id: i64, exit_code: i32) -> Result<()> {
-        spawn_blocking(move || self._finish_run(run_id, exit_code))
+        let runner = self.clone();
+        let result = spawn_blocking(move || runner._finish_run(run_id, exit_code))
             .await
-            .map_err(|e| Error::Other(format!("结束 run 任务失败: {e}")))?
+            .map_err(|e| Error::Other(format!("结束 run 任务失败: {e}")))?;
+        // run 已结束，释放字节账本条目（否则长驻 daemon 的 map 随运行次数无限增长）
+        self.run_bytes.lock().remove(&run_id);
+        result
     }
 
     pub async fn write_logs(self: Arc<Self>, lines: Vec<LogLine>) -> Result<()> {

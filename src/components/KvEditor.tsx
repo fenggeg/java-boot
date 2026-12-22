@@ -14,6 +14,8 @@ export interface KvEntry {
   key: string;
   value: string;
   secret?: boolean;
+  /** 无法解密时后端回传的原始密文（用户不填新值时原样保留） */
+  encryptedValue?: string;
 }
 
 interface Props<T extends KvEntry> {
@@ -66,7 +68,11 @@ export default function KvEditor<T extends KvEntry>({
           />
           <span style={{ color: "var(--text-3)", fontSize: 12 }}>=</span>
           <Input
-            placeholder={valuePlaceholder}
+            placeholder={
+              item.encryptedValue
+                ? "无法解密，保存时保留原密文（输入新值可替换）"
+                : valuePlaceholder
+            }
             value={item.value}
             onChange={(e) => patch(item.id, { value: e.target.value })}
             style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}

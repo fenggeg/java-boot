@@ -1,7 +1,7 @@
 // 同步版本号到所有发布相关文件：
 //   node scripts/sync-version.mjs 0.23.0
 // 会更新 package.json / package-lock.json / tauri.conf.json /
-// src-tauri/Cargo.toml / src-tauri/Cargo.lock 中本项目的版本。
+// src-tauri/Cargo.toml / src-tauri/daemon/Cargo.toml / src-tauri/Cargo.lock 中本项目的版本。
 import {readFileSync, writeFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -36,11 +36,16 @@ const edits = [
     let n = 0;
     return [s.replace(/(^version\s*=\s*")[^"]+(")/m, (m, a, b) => { n += 1; return a + version + b; }), n];
   }, 1],
-  // Cargo.lock 中仅本 crate（避免误改 base64 等同版本依赖）
+  // daemon 与 launcher 同版本发布（DAEMON_VERSION 取 daemon Cargo.toml）
+  ["src-tauri/daemon/Cargo.toml", (s) => {
+    let n = 0;
+    return [s.replace(/(^version\s*=\s*")[^"]+(")/m, (m, a, b) => { n += 1; return a + version + b; }), n];
+  }, 1],
+  // Cargo.lock 中仅本项目的两个 crate（避免误改 base64 等同版本依赖）
   ["src-tauri/Cargo.lock", (s) => {
     let n = 0;
-    return [s.replace(/(name = "javaboot-launcher"\nversion = ")[^"]+(")/, (m, a, b) => { n += 1; return a + version + b; }), n];
-  }, 1],
+    return [s.replace(/(name = "(?:javaboot-launcher|javaboot-daemon)"\nversion = ")[^"]+(")/g, (m, a, b) => { n += 1; return a + version + b; }), n];
+  }, 2],
 ];
 
 for (const [file, transform, expected] of edits) {

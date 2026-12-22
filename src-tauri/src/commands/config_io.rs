@@ -2,11 +2,13 @@
 //! 便于换机迁移、团队共享环境拓扑。
 //!
 //! - 导出：`export_config(path)` — 全量导出（敏感环境变量值脱敏为 ******，
-//!   secret 标记保留，导入后需重新填值）
+//!   secret 标记保留；导入后本地已有同名密钥会保留原值，新服务需重新填值）
 //! - 导入：`import_config(path, mode)` — mode = "merge"（按项目根路径 +
-//!   服务名匹配，已存在则更新配置，不存在则新建）/ "replace"（清空后重建）
+//!   服务名匹配，已存在则更新配置，不存在则新建）/ "replace"（先停止全部服务、
+//!   清空后重建）；整个导入在单个事务内完成，失败整体回滚
 
 use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
 
 use crate::db;
 use crate::db::models::{Project, Service};
@@ -95,8 +97,10 @@ pub fn export_config(path: String) -> AppResult<String> {
 /// 的混乱，merge 模式下按 (project_root, service.name) 匹配已有服务——
 /// 命中则更新该服务的配置字段（jvm 参数/profiles/环境变量等），
 /// 未命中则用 bundle 中的原 ID 新建。
+///
+/// `replace` 模式会先停止全部运行中的服务并清空监听，再在单个事务内重建配置。
 #[tauri::command]
-pub async fn import_config(path: String, mode: String) -> AppResult<ImportReport> {
+pub async fn import_config(path: String, mode: String, app: AppHandle) -> AppResult<ImportReport> {
     if path.trim().is_empty() {
         return Err(AppError::Other("导入路径不能为空".into()));
     }
@@ -105,6 +109,11 @@ pub async fn import_config(path: String, mode: String) -> AppResult<ImportReport
             "未知导入模式: {}（支持 merge / replace）",
             mode
         )));
+    }
+    // replace：先停止全部服务，避免数据库清空后残留孤儿 Java 进程
+    if mode == "replace" {
+        crate::process::get_manager().stop_all(app.clone()).await?;
+        crate::watcher::get_watch_manager().unwatch_all();
     }
     // 文件读取 + 解析放后台线程（大文件 fs 读）
     let path_c = path.clone();
@@ -124,145 +133,48 @@ pub async fn import_config(path: String, mode: String) -> AppResult<ImportReport
     .await
     .map_err(|e| AppError::Other(format!("导入任务失败: {}", e)))??;
 
-    // DB 写入串行执行（事务安全）
-    let mode_c = mode.clone();
+    // DB 写入：单事务完成，失败整体回滚
+    let replace = mode == "replace";
     let report = tokio::task::spawn_blocking(move || -> AppResult<ImportReport> {
-        import_bundle(&bundle, &mode_c)
+        let projects: Vec<db::ImportProject> = bundle
+            .projects
+            .iter()
+            .map(|p| db::ImportProject {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                root_path: p.root_path.clone(),
+                java_home: p.java_home.clone(),
+                maven_home: p.maven_home.clone(),
+                env_vars: p.env_vars.clone(),
+            })
+            .collect();
+        let services: Vec<db::ImportService> = bundle
+            .services
+            .iter()
+            .map(|s| db::ImportService {
+                id: s.id.clone(),
+                project_id: s.project_id.clone(),
+                name: s.name.clone(),
+                pom_path: s.pom_path.clone(),
+                working_dir: s.working_dir.clone(),
+                auto_restart: s.auto_restart,
+                maven_opts: s.maven_opts.clone(),
+                profiles: s.profiles.clone(),
+                main_class: s.main_class.clone(),
+                dev_mode: s.dev_mode,
+                override_properties: s.override_properties.clone(),
+                env_vars: s.env_vars.clone(),
+            })
+            .collect();
+        let counts = db::import_config_tx(&projects, &services, &bundle.dependencies, replace)?;
+        Ok(ImportReport {
+            projects_created: counts.projects_created,
+            services_created: counts.services_created,
+            services_updated: counts.services_updated,
+            services_skipped: counts.services_skipped,
+        })
     })
     .await
     .map_err(|e| AppError::Other(format!("导入写入失败: {}", e)))??;
     Ok(report)
-}
-
-fn import_bundle(bundle: &ConfigBundle, mode: &str) -> AppResult<ImportReport> {
-    let mut report = ImportReport {
-        projects_created: 0,
-        services_created: 0,
-        services_updated: 0,
-        services_skipped: 0,
-    };
-
-    if mode == "replace" {
-        // 清空重建：删除全部服务（含依赖）+ 项目
-        let existing = db::list_services()?;
-        for s in &existing {
-            let _ = db::delete_service(&s.id);
-        }
-        let projects = db::list_projects()?;
-        for p in &projects {
-            let _ = db::delete_project(&p.id);
-        }
-    }
-
-    // 项目：按 root_path 去重；已存在则复用本地 ID
-    let mut project_id_map: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for p in &bundle.projects {
-        let existing = db::find_project_by_path(&p.root_path)?;
-        let local_id = match existing {
-            Some(local) => local.id,
-            None => {
-                let created = db::insert_project(&p.name, &p.root_path)?;
-                report.projects_created += 1;
-                created.id
-            }
-        };
-        project_id_map.insert(p.id.clone(), local_id);
-    }
-
-    // 服务：merge 按 (project_root, name) 匹配更新；否则新建
-    let mut service_id_map: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for s in &bundle.services {
-        let local_project_id = s
-            .project_id
-            .as_ref()
-            .and_then(|pid| project_id_map.get(pid))
-            .cloned();
-
-        // merge 模式：找同名同项目服务
-        let existing = if mode == "merge" {
-            find_local_service(s, local_project_id.as_deref())?
-        } else {
-            None
-        };
-
-        let local_id = match existing {
-            Some(local) => {
-                // 更新配置字段（不动 id / created_at / main_class 缓存）
-                db::update_service(
-                    &local.id,
-                    Some(&s.name),
-                    Some(s.auto_restart),
-                    Some(s.maven_opts.as_deref()),
-                    Some(s.profiles.as_deref()),
-                    Some(s.dev_mode),
-                    None,
-                    Some(s.override_properties.as_deref()),
-                    Some(s.env_vars.as_deref()),
-                )?;
-                report.services_updated += 1;
-                local.id
-            }
-            None => {
-                let created = db::insert_service(
-                    &s.name,
-                    &s.pom_path,
-                    &s.working_dir,
-                    local_project_id.as_deref(),
-                    s.main_class.as_deref(),
-                )?;
-                // 补充 maven_opts / profiles / dev_mode / 环境变量等
-                db::update_service(
-                    &created.id,
-                    None,
-                    Some(s.auto_restart),
-                    Some(s.maven_opts.as_deref()),
-                    Some(s.profiles.as_deref()),
-                    Some(s.dev_mode),
-                    None,
-                    Some(s.override_properties.as_deref()),
-                    Some(s.env_vars.as_deref()),
-                )?;
-                report.services_created += 1;
-                created.id
-            }
-        };
-        service_id_map.insert(s.id.clone(), local_id);
-    }
-
-    // 依赖：bundle 内 ID → 本地 ID 映射后写入
-    for (sid, dep) in &bundle.dependencies {
-        let (Some(local_sid), Some(local_dep)) = (
-            service_id_map.get(sid),
-            service_id_map.get(dep),
-        ) else {
-            continue;
-        };
-        if local_sid == local_dep {
-            continue;
-        }
-        let existing_deps = db::list_dependencies(local_sid)?;
-        if !existing_deps.contains(local_dep) {
-            let mut all = existing_deps;
-            all.push(local_dep.clone());
-            db::set_dependencies(local_sid, &all)?;
-        }
-    }
-
-    Ok(report)
-}
-
-/// merge 模式：找本地「同项目 + 同名」的服务（导入源的服务身份匹配）
-fn find_local_service(
-    imported: &Service,
-    local_project_id: Option<&str>,
-) -> AppResult<Option<Service>> {
-    let candidates = match local_project_id {
-        Some(pid) => db::list_services_by_project(pid)?,
-        None => db::list_services()?,
-    };
-    Ok(candidates
-        .into_iter()
-        .find(|s| s.name == imported.name && s.project_id.as_deref() == local_project_id))
 }

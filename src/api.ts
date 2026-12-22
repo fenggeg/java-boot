@@ -36,6 +36,19 @@ export const deleteProject = (projectId: string) =>
 
 export const addService = (pomPath: string, name?: string) =>
   invoke<Service>("add_service", { pomPath, name: name ?? null });
+/**
+ * 可空字符串参数协议：
+ * - `undefined` → JSON `null`：不修改该字段（后端 Option 外层为 None）
+ * - `null`      → 空字符串：清空该字段（后端转 NULL）
+ * - `string`    → 原样更新
+ *
+ * Tauri/JSON 无法表达 `Some(None)`，因此「清空」统一用空串表达。
+ */
+const nullableStrArg = (v: string | null | undefined): string | null => {
+  if (v === undefined) return null;
+  return v ?? "";
+};
+
 export const updateService = (
   id: string,
   name?: string,
@@ -51,12 +64,12 @@ export const updateService = (
     id,
     name: name ?? null,
     autoRestart: autoRestart ?? null,
-    mavenOpts: mavenOpts ?? null,
-    profiles: profiles ?? null,
+    mavenOpts: nullableStrArg(mavenOpts),
+    profiles: nullableStrArg(profiles),
     devMode: devMode ?? null,
-    mainClass: mainClass ?? null,
-    overrideProperties: overrideProperties ?? null,
-    envVars: envVars ?? null,
+    mainClass: nullableStrArg(mainClass),
+    overrideProperties: nullableStrArg(overrideProperties),
+    envVars: nullableStrArg(envVars),
   });
 
 /// 更新项目级 JDK / Maven / 环境变量配置
@@ -68,9 +81,9 @@ export const updateProjectEnv = (
 ) =>
   invoke<void>("update_project_env", {
     projectId,
-    javaHome: javaHome ?? null,
-    mavenHome: mavenHome ?? null,
-    envVars: envVars ?? null,
+    javaHome: nullableStrArg(javaHome),
+    mavenHome: nullableStrArg(mavenHome),
+    envVars: nullableStrArg(envVars),
   });
 export const deleteService = (id: string) =>
   invoke<void>("delete_service", { id });

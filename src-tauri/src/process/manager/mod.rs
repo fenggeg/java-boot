@@ -574,6 +574,11 @@ impl ProcessManager {
     }
 
     fn set_pid(&self, app: &AppHandle, service_id: &str, pid: u32) {
+        // 同步 handle.pid：daemon 委托路径此前只更新 runtime/DB，handle 仍停在 pid=0；
+        // daemon 断连后本地停止分支会因此拿不到可杀 PID。
+        if let Some(h) = self.handles.lock().get_mut(service_id) {
+            h.pid = pid;
+        }
         let mut rt = self.runtimes.lock();
         let entry = rt.entry(service_id.to_string()).or_default();
         entry.service_id = service_id.to_string();

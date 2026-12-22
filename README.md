@@ -41,7 +41,7 @@
 - 日志面板支持虚拟滚动、INFO/WARN/ERROR 级别过滤、正则搜索高亮跳转、暂停打印、清空、未读提示、Tab 多开
 
 ### 进程生命周期
-- Windows Job Object 绑定子进程 → 主程序退出 / 崩溃时自动带走 java 进程，杜绝残留
+- Windows Job Object 绑定本地托管的子进程：停止时整树终止；应用退出时是否停止服务由 `stop_all_on_exit` 配置决定，daemon 托管进程在 UI 退出/崩溃后继续存活
 - **独立 daemon 守护进程**（v0.16.0+）：Java 进程的 spawn / 管道消费 / 退出监控 / 就绪判定 / CPU 内存指标整体下沉到常驻 daemon（`src-tauri/daemon/`），launcher UI 崩溃或重启时 daemon 独立存活，托管服务不受影响；UI 重启后通过对账（`daemon_reconcile`）恢复实时事实与日志续传
 - **崩溃恢复**：daemon 启动时扫描磁盘上仍存活的 java 进程，三态处置——接管监控 / 干净重启（原 spec，新 run_id，日志续传）/ 忽略；launcher 启动时 daemon 在线则重建服务映射，离线回退本地恢复
 - **委托启动**：daemon 在线且命令行未超长时，java 进程整体交给 daemon 托管；超长 classpath（`@argfile` 模式）保持本地启动避免引号语义差异

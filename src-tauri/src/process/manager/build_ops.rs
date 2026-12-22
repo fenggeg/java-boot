@@ -67,7 +67,11 @@ impl ProcessManager {
             app,
             &service.id,
             LogSource::Mvn,
-            &format!("[javaboot] {}: mvn {}", action_desc, args.join(" ")),
+            &format!(
+                "[javaboot] {}: mvn {}",
+                action_desc,
+                jb_core::redact::redact_argv(&args).join(" ")
+            ),
         );
 
         let program = program.to_string();
@@ -254,7 +258,7 @@ impl ProcessManager {
             app,
             &service.id,
             LogSource::Mvn,
-            &format!("[javaboot] 合并构建: mvn {}", args.join(" ")),
+            &format!("[javaboot] 合并构建: mvn {}", jb_core::redact::redact_argv(&args).join(" ")),
         );
 
         let program = program.to_string();
@@ -571,7 +575,11 @@ impl ProcessManager {
             &app,
             &service.id,
             LogSource::Mvn,
-            &format!("[javaboot] {}: mvn {}", action_desc, args.join(" ")),
+            &format!(
+                "[javaboot] {}: mvn {}",
+                action_desc,
+                jb_core::redact::redact_argv(&args).join(" ")
+            ),
         );
 
         // 获取 compile_pid + 取消令牌，让 stop() 能中止整个流程
@@ -702,7 +710,11 @@ impl ProcessManager {
             &app,
             &service.id,
             LogSource::Mvn,
-            &format!("[javaboot] {}: mvn {}", action_desc, args.join(" ")),
+            &format!(
+                "[javaboot] {}: mvn {}",
+                action_desc,
+                jb_core::redact::redact_argv(&args).join(" ")
+            ),
         );
 
         // 获取 compile_pid + 取消令牌，让 stop() 能中止整个流程

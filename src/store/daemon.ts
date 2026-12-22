@@ -28,15 +28,25 @@ export const createDaemonSlice: StateCreator<
       return { daemonProcesses: next, daemonMetricsAt: Date.now() };
     }),
   refreshDaemon: async () => {
-    const hello = await api.getDaemonHello();
-    const connected = await api.getDaemonConnected();
-    let list = [] as Store["daemonProcesses"];
-    if (connected) {
-      try {
-        list = await api.reconcileDaemon();
-      } catch {
-        list = [];
+    let connected = false;
+    let hello: Store["daemonHello"] = null;
+    let list: Store["daemonProcesses"] = [];
+    try {
+      hello = await api.getDaemonHello();
+      connected = await api.getDaemonConnected();
+      if (connected) {
+        try {
+          list = await api.reconcileDaemon();
+        } catch {
+          list = [];
+        }
       }
+    } catch {
+      // 单次 IPC 失败不能让整个刷新 reject（每 4s 轮询会产生未处理拒绝，
+      // 且 daemonProcesses 会停留在旧值）；回落到安全的离线状态。
+      connected = false;
+      hello = null;
+      list = [];
     }
     set({
       daemonConnected: connected,

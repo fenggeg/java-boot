@@ -19,13 +19,15 @@ pub struct PortOwner {
 #[tauri::command]
 pub fn list_listening_ports() -> AppResult<Vec<PortOwner>> {
     let table = crate::port::all_listening_ports()?;
-    let mut sys = sysinfo::System::new_all();
+    let mut sys = sysinfo::System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<PortOwner> = Vec::with_capacity(table.len());
     for (port, pid) in table {
-        if !seen.insert(port) {
+        // 同端口可能被不同 PID（IPv4/IPv6 双栈或 SO_REUSEPORT）占用：
+        // 按 (port, pid) 去重，两者都要展示，否则可能漏掉真正占端口的进程。
+        if !seen.insert((port, pid)) {
             continue;
         }
         let process_name = sys
@@ -34,15 +36,28 @@ pub fn list_listening_ports() -> AppResult<Vec<PortOwner>> {
             .unwrap_or_else(|| "未知进程".to_string());
         out.push(PortOwner { port, pid, process_name });
     }
-    out.sort_by_key(|p| p.port);
+    out.sort_by_key(|p| (p.port, p.pid));
     Ok(out)
 }
 
 /// 结束占用端口的进程（含子进程）。
 #[tauri::command]
 pub fn kill_process_by_pid(pid: u32) -> AppResult<()> {
-    if pid == 0 {
-        return Err(AppError::Other("无效 PID：0".into()));
+    if pid == 0 || pid <= 4 {
+        return Err(AppError::Other(format!("拒绝结束系统关键 PID：{}", pid)));
+    }
+    if pid == std::process::id() {
+        return Err(AppError::Other("不能结束 JavaBoot 自身进程".into()));
+    }
+    // 托管服务统一走服务停止链路（更新状态/清理 Job/日志）；避免端口工具绕过状态机
+    if crate::process::get_manager()
+        .all_runtimes()
+        .iter()
+        .any(|r| r.pid == Some(pid))
+    {
+        return Err(AppError::Other(
+            "该进程由 JavaBoot 托管，请在服务卡片中使用停止按钮".into(),
+        ));
     }
     #[cfg(windows)]
     {

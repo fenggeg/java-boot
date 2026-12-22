@@ -129,11 +129,13 @@ async fn handle_session(state: Arc<AppState>, pipe: tokio::net::windows::named_p
         }
     }
 
-    // 连接结束：释放会话计数，停掉写线程与事件订阅。
+    // 连接结束：释放会话计数，停掉事件订阅与写线程。
+    // 必须先 abort ev_writer：它持有 tx 的克隆，若先 await writer，rx 永远不会关闭，
+    // writer 会永久阻塞在这里（session task / 管道句柄泄漏）。
     state.sessions.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    ev_writer.abort();
     drop(tx);
     let _ = writer.await;
-    ev_writer.abort();
     Ok(())
 }
 
@@ -229,8 +231,8 @@ async fn route(
         }
         method::RECOVERY_TAKEOVER => {
             let a: RecoveryAct = parse_params(req)?;
-            state.procs.recovery_takeover(a.pid).await.map_err(Error::rpc)?;
-            Ok(serde_json::json!(null))
+            let run_id = state.procs.recovery_takeover(a.pid).await.map_err(Error::rpc)?;
+            Ok(serde_json::json!({ "run_id": run_id }))
         }
         method::RECOVERY_RESTART => {
             let a: RecoveryAct = parse_params(req)?;

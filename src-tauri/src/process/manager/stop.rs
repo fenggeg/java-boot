@@ -92,7 +92,11 @@ impl ProcessManager {
             if let Some(cpid) = h.compile_pid.lock().take() {
                 kill_process_tree_by_pid(cpid);
             }
-            let run_pid = h.pid;
+            // handle.pid 可能为 0（如 daemon 断连后遗留的 placeholder），回退取 runtime.pid
+            let mut run_pid = h.pid;
+            if run_pid == 0 {
+                run_pid = self.get_runtime(service_id).pid.unwrap_or(0);
+            }
             if let Some(job) = h.job {
                 job.lock().kill();
             } else if run_pid > 0 {

@@ -268,15 +268,19 @@ pub async fn adopt_local_processes(app: &AppHandle) -> crate::error::AppResult<(
         else {
             continue;
         };
-        let takeover: serde_json::Value = state.request(
+        let res: serde_json::Value = state.request(
             P::method::RECOVERY_TAKEOVER,
             serde_json::json!({ "pid": pid }),
         ).await.map_err(|e| crate::error::AppError::Other(format!("daemon takeover 失败: {e}")))?;
-        let _ = takeover;
-        bridge().register(&sid, entry.run_id.unwrap_or(0));
+        let run_id = res
+            .get("run_id")
+            .and_then(|v| v.as_i64())
+            .filter(|rid| *rid > 0)
+            .ok_or_else(|| crate::error::AppError::Other("daemon takeover 未返回有效 run_id".into()))?;
+        bridge().register(&sid, run_id);
         mgr.set_status(app, &sid, crate::db::models::ServiceStatus::Running);
         log::info!(
-            "本地进程引导纳管进 daemon: service={sid} pid={pid} module={}",
+            "本地进程引导纳管进 daemon: service={sid} pid={pid} run_id={run_id} module={}",
             entry.module_name
         );
     }
@@ -312,7 +316,16 @@ pub fn normalize_event(app: &AppHandle, ev: &IpcEvent) {
             let tag = if line.stream == jb_core::model::Stream::Stderr { "stderr" } else { "stdout" };
             crate::process::log_pipe::emit_log_raw(app, &sid, tag, &line.body);
         }
-        IpcEvent::Connected(_) => {}
+        IpcEvent::Connected(_) => {
+            // daemon 断线重连后映射已被 Disconnected 清空：主动对账重建映射，
+            // 让仍在 daemon 中运行的服务恢复实时日志/状态/指标归一。
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = rebind(&app).await {
+                    log::warn!("daemon 重连后重建映射失败: {e}");
+                }
+            });
+        }
     }
 }
 

@@ -17,7 +17,7 @@ interface Props {
 export default function SettingsDrawer({ open, onClose }: Props) {
   const config = useStore((s) => s.config);
   const updateConfig = useStore((s) => s.updateConfig);
-  const refreshServices = useStore((s) => s.refreshServices);
+  const init = useStore((s) => s.init);
   const { message, modal } = App.useApp();
   const [local, setLocal] = useState<AppConfig>(config);
 
@@ -132,8 +132,8 @@ export default function SettingsDrawer({ open, onClose }: Props) {
       title: mode === "replace" ? "覆盖导入配置？" : "合并导入配置？",
       content:
         mode === "replace"
-          ? "将清空当前全部项目/服务后，按导入文件重建（不可恢复）。"
-          : "按「项目根路径 + 服务名」匹配：已存在的服务更新配置，不存在的新建。",
+          ? "将先停止全部运行中的服务，再清空当前全部项目/服务后按导入文件重建（不可恢复）。"
+          : "按「项目根路径 + 服务名」匹配：已存在的服务更新配置，不存在的新建；导入文件中已脱敏的敏感值不会覆盖本机密钥。",
       okText: "选择文件",
       cancelText: "取消",
       okButtonProps: mode === "replace" ? { danger: true } : undefined,
@@ -155,8 +155,9 @@ export default function SettingsDrawer({ open, onClose }: Props) {
             `跳过 ${report.servicesSkipped}`,
           ].join("，");
           message.success(`导入完成：${summary}`);
-          // 导入可能新建项目/服务，刷新全局列表
-          await refreshServices();
+          // 导入可能新建/删除项目与服务：完整重载 store，清掉已被删除服务的
+          // 残留日志/runtime/openedTabs（仅 refreshServices 不会清理这些切片）。
+          await init();
         } catch (e) {
           message.error(`导入配置失败: ${toErrMsg(e)}`);
         } finally {

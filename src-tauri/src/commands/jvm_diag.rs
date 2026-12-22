@@ -94,6 +94,8 @@ pub async fn run_jvm_diagnostic(service_id: String, tool: String) -> AppResult<J
     let tool_bin_str = tool_bin.to_string_lossy().to_string();
 
     // 执行（60s 超时：jmap -histo 大堆可能较慢；CREATE_NO_WINDOW 防闪窗）
+    // kill_on_drop(true)：超时后 output() future 被 drop 时自动终止子进程，
+    // 否则 jstack/jmap 会作为孤儿进程继续运行并占住管道。
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         {
@@ -101,6 +103,7 @@ pub async fn run_jvm_diagnostic(service_id: String, tool: String) -> AppResult<J
             tokio::process::Command::new(&tool_bin_str)
                 .args(&args)
                 .creation_flags_no_window()
+                .kill_on_drop(true)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .output()
@@ -125,11 +128,10 @@ pub async fn run_jvm_diagnostic(service_id: String, tool: String) -> AppResult<J
         text.push_str("\n\n--- stderr ---\n");
         text.push_str(&stderr);
     }
-    // 截断保护
+    // 截断保护：按 UTF-8 字符边界截断，避免在多字节字符中间切片 panic
     if text.len() > OUTPUT_MAX_BYTES {
-        let cut = &text[..OUTPUT_MAX_BYTES];
-        let cut_at = cut.char_indices().map(|(i, _)| i).next_back().unwrap_or(0);
-        text = format!("{}...（输出超长已截断）", &text[..cut_at]);
+        let cut = truncate_utf8_head(&text, OUTPUT_MAX_BYTES);
+        text = format!("{}...（输出超长已截断）", cut);
     }
 
     Ok(JvmDiagResult {
@@ -138,4 +140,34 @@ pub async fn run_jvm_diagnostic(service_id: String, tool: String) -> AppResult<J
         pid,
         tool_exe: exe_name.to_string(),
     })
+}
+
+/// 取字符串前 `max_bytes` 字节，回退到最近的 UTF-8 字符边界。
+fn truncate_utf8_head(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_utf8_head;
+
+    #[test]
+    fn truncate_respects_utf8_boundaries() {
+        // 3 字节中文，边界落在字符中间时回退而不是 panic
+        let text = "ab中文";
+        assert_eq!(truncate_utf8_head(text, 0), "");
+        assert_eq!(truncate_utf8_head(text, 2), "ab");
+        assert_eq!(truncate_utf8_head(text, 3), "ab");
+        assert_eq!(truncate_utf8_head(text, 4), "ab");
+        assert_eq!(truncate_utf8_head(text, 5), "ab中");
+        assert_eq!(truncate_utf8_head(text, 100), text);
+        assert_eq!(truncate_utf8_head("", 5), "");
+    }
 }

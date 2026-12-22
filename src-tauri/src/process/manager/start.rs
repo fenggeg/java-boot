@@ -777,7 +777,9 @@ impl ProcessManager {
         check_cancel!();
 
         // 诊断：输出完整的 java 启动命令（argfile 模式下输出 @path 和 args 摘要），
-        // 便于定位"退出码 1 且 stderr 为空"的启动失败
+        // 便于定位"退出码 1 且 stderr 为空"的启动失败。
+        // 注意：日志会进入 UI/镜像/数据库，必须先对 -D 敏感参数脱敏再输出。
+        let redacted_args = jb_core::redact::redact_argv(&args);
         if use_argfile {
             let argfile_path = working_dir.join("target").join(".javaboot-args.txt");
             Self::emit_log(
@@ -786,9 +788,10 @@ impl ProcessManager {
             );
         } else if use_env_classpath {
             // CLASSPATH 环境变量模式：输出不含 -cp 的参数 + CLASSPATH 长度
-            let filtered: Vec<&str> = args.iter()
+            let filtered: Vec<&str> = redacted_args
+                .iter()
                 .enumerate()
-                .filter(|(i, a)| !(*a == "-cp" || (*i > 0 && args[*i - 1] == "-cp")))
+                .filter(|(i, a)| !(*a == "-cp" || (*i > 0 && redacted_args[*i - 1] == "-cp")))
                 .map(|(_, a)| a.as_str())
                 .collect();
             Self::emit_log(
@@ -798,7 +801,7 @@ impl ProcessManager {
         } else {
             Self::emit_log(
                 &app, &service.id, LogSource::Mvn,
-                &format!("[javaboot] java {} {}  (cwd: {})", java_bin, args.join(" "), working_dir.display()),
+                &format!("[javaboot] java {} {}  (cwd: {})", java_bin, redacted_args.join(" "), working_dir.display()),
             );
         }
 
@@ -813,6 +816,7 @@ impl ProcessManager {
         //   一个被托管」。
         // - 超长 + JDK>=9（@argfile 模式）：daemon 的 Command::args() 会把含空格的
         //   @argfile 路径再套一层引号，Java 不识别带引号的 @file 形式，故保持本地。
+        let startup_port = detect_configured_port(&args);
         let daemon_launch = if over_limit && !use_env_classpath {
             None
         } else if use_env_classpath {
@@ -827,7 +831,7 @@ impl ProcessManager {
                 working_dir: working_dir.to_string_lossy().to_string(),
                 project_id: service.project_id.as_deref().unwrap_or("").to_string(),
                 module_name: service.name.clone(),
-                startup_port: None,
+                startup_port,
             })
         } else {
             let mut argv = Vec::with_capacity(args.len() + 1);
@@ -839,7 +843,7 @@ impl ProcessManager {
                 working_dir: working_dir.to_string_lossy().to_string(),
                 project_id: service.project_id.as_deref().unwrap_or("").to_string(),
                 module_name: service.name.clone(),
-                startup_port: None,
+                startup_port,
             })
         };
 
@@ -1109,5 +1113,43 @@ let deadline = std::time::Instant::now() + std::time::Duration::from_secs(DEPEND
         );
 
         Ok(result)
+    }
+}
+
+/// 从最终 JVM 参数中解析用户配置的服务端口（`-Dserver.port=` / `--server.port=`）。
+///
+/// 仅用于 daemon 就绪探测（TCP connect）；解析不到则回退日志正则 + actuator 探测。
+/// override_properties 已合成进 args，因此同样被覆盖。
+fn detect_configured_port(args: &[String]) -> Option<u16> {
+    for arg in args {
+        let value = arg
+            .strip_prefix("-Dserver.port=")
+            .or_else(|| arg.strip_prefix("--server.port="));
+        if let Some(v) = value {
+            if let Ok(port) = v.trim().parse::<u16>() {
+                if port > 0 {
+                    return Some(port);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_configured_port() {
+        let args: Vec<String> = ["-Dserver.port=9090", "-Xmx512m", "-cp", "x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(detect_configured_port(&args), Some(9090));
+        let args2: Vec<String> = ["--server.port=8081"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(detect_configured_port(&args2), Some(8081));
+        assert_eq!(detect_configured_port(&["-Dserver.port=abc".to_string()]), None);
+        assert_eq!(detect_configured_port(&[]), None);
     }
 }

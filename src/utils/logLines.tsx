@@ -7,9 +7,11 @@ import type React from "react";
 
 export type LogLevel = "all" | "info" | "warn" | "error";
 
-// 预编译日志分类正则，避免 classifyLine 每行调用时重复创建 RegExp 对象
-const ERROR_RE = /\b(error|exception|fail(ed)?|fatal)\b/;
-const WARN_RE = /\b(warn(ing)?)\b/;
+// 预编译日志分类正则，避免 classifyLine 每行调用时重复创建 RegExp 对象。
+// 注意：Java 异常类名（如 NullPointerException）的 exception 前缀不是单词边界，
+// 因此 exception/error/fatal 不要求前边界，只要求后边界。
+const ERROR_RE = /(?:exception|error|fatal)\b|\bfail(?:ed)?\b/;
+const WARN_RE = /\b(warn(?:ing)?)\b/;
 
 export function classifyLine(line: string): "info" | "warn" | "error" {
   const lower = line.toLowerCase();

@@ -141,8 +141,14 @@ impl ProcService {
         // 2. 写 process_spec（SQLite + .spec.json 双写）
         let mut spec = ProcessSpec::from_request(req, run_id, hello.daemon_version.clone());
         spec.log_file = mirror_path.to_string_lossy().to_string();
-        self.store.clone().insert_spec(spec.clone()).await?;
-        self.write_spec_json(&spec, &req.working_dir)?;
+        if let Err(e) = self.store.clone().insert_spec(spec.clone()).await {
+            self.log.detach(run_id);
+            return Err(e);
+        }
+        if let Err(e) = self.write_spec_json(&spec, &req.working_dir) {
+            self.log.detach(run_id);
+            return Err(e);
+        }
 
         // 3. 构造并 spawn
         let program = &req.argv[0];
@@ -159,10 +165,23 @@ impl ProcService {
             // CREATE_NO_WINDOW：0x08000000
             cmd.creation_flags(0x0800_0000_u32);
         }
-        let child = cmd.spawn().map_err(|e| {
-            Error::Other(format!("spawn 失败: {} ({})", req.module_name, e))
-        })?;
-        let pid = child.id().ok_or_else(|| Error::Other("无法获取子进程 PID".into()))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.log.detach(run_id);
+                return Err(Error::Other(format!(
+                    "spawn 失败: {} ({})",
+                    req.module_name, e
+                )));
+            }
+        };
+        let pid = match child.id() {
+            Some(p) => p,
+            None => {
+                self.log.detach(run_id);
+                return Err(Error::Other("无法获取子进程 PID".into()));
+            }
+        };
 
         // 4. 挂入 Job Object
         let job = Arc::clone(&self.job);
@@ -175,7 +194,11 @@ impl ProcService {
         }
 
         // 5. 回写 PID
-        self.store.clone().set_run_pid(run_id, pid).await?;
+        if let Err(e) = self.store.clone().set_run_pid(run_id, pid).await {
+            let _ = child.kill().await;
+            self.log.detach(run_id);
+            return Err(e);
+        }
 
         let status = Arc::new(Mutex::new(ProcStatus::Starting));
         let handle = Arc::new(ProcHandle {
@@ -296,26 +319,26 @@ impl ProcService {
     }
 
     /// 接管监控：把某存活进程纳入 daemon 跟踪（recovery 处置之一）。
-    pub async fn recovery_takeover(self: &Arc<Self>, pid: u32) -> Result<()> {
+    /// 返回该进程在 daemon 中对应的 `run_id`（launcher 用其建立事件归一映射）。
+    pub async fn recovery_takeover(self: &Arc<Self>, pid: u32) -> Result<i64> {
         let entry = self.take_recovery(pid)?;
         // 优雅：已可能因进程退出而失效
-        let (run_id, module, env_ok) = match entry.run_id {
+        let (run_id, module) = match entry.run_id {
             Some(rid) => {
                 let spec = self.store.clone().get_spec(rid).await?;
                 match spec {
-                    Some(s) => (rid, s.module_name.clone(), true),
+                    Some(s) => (rid, s.module_name.clone()),
                     None => {
                         let rid = self.store.clone().insert_run("recovered".into(), entry.module_name.clone()).await?;
-                        (rid, entry.module_name.clone(), false)
+                        (rid, entry.module_name.clone())
                     }
                 }
             }
             None => {
                 let rid = self.store.clone().insert_run("recovered".into(), entry.module_name.clone()).await?;
-                (rid, entry.module_name.clone(), false)
+                (rid, entry.module_name.clone())
             }
         };
-        let _ = env_ok;
         self.store.clone().set_run_pid(run_id, pid).await?;
         let handle = Arc::new(ProcHandle {
             run_id,
@@ -332,10 +355,10 @@ impl ProcService {
         self.runs.lock().insert(run_id, Arc::clone(&handle));
         self.notify_status(&handle, ProcStatus::Running);
         log::info!("崩溃恢复：接管进程 pid={pid} run_id={run_id}");
-        Ok(())
+        Ok(run_id)
     }
 
-    /// 干净重启：用原 spec 以新 run_id 重新拉起（日志归属新 run，续传靠 append）。
+    /// 清洁重启：用原 spec 以新 run_id 重新拉起（日志归属新 run，续传靠 append）。
     pub async fn recovery_restart(self: &Arc<Self>, pid: u32) -> Result<i64> {
         let entry = self.take_recovery(pid)?;
         let run_id = entry
@@ -347,6 +370,13 @@ impl ProcService {
             .get_spec(run_id)
             .await?
             .ok_or_else(|| Error::NotFound(format!("run {run_id} spec 不存在")))?;
+        // daemon 持久化的 spec 已对敏感 argv / env 脱敏，直接用其重放会启动一个
+        // 带着 «redacted» 占位符/缺失密钥的「坏实例」。明确拒绝并提示回 launcher 重启动。
+        if spec_has_redaction(&spec) {
+            return Err(Error::Other(format!(
+                "run {run_id} 的启动参数含敏感值（已脱敏保存），daemon 无法安全重放；请回到主界面重新启动该服务"
+            )));
+        }
         let req = spec_to_request(&spec)?;
         let hello = self.bare_hello();
         let (new_spec, new_pid) = self.spawn(&req, &hello).await?;
@@ -409,11 +439,17 @@ impl ProcService {
                 Err(je) => log::warn!("terminate_pid 任务失败: {je}"),
             }
         }
-        // 接管进程没有 lifecycle：直接清退。
+        // 接管进程没有 lifecycle：直接清退并按正常停止流程收尾。
         if handle.adopted {
             handle.pid_slot.lock().take();
             let run_id2 = handle.run_id;
             runs_remove(&self.runs, run_id2);
+            let _ = self.store.clone().finish_run(run_id2, 0).await;
+            self.log.detach(run_id2);
+            let _ = self.bus.send(Message::Notification(Notification::raw(
+                event::PROC_STATUS,
+                Some(serde_json::json!({ "run_id": run_id2, "status": "stopped" })),
+            )));
             return Ok(());
         }
         // 等待 lifecycle 收尾（pid_slot 清空）
@@ -482,6 +518,7 @@ impl ProcService {
                 let _ = store.clone().finish_run(run_id, -1).await;
                 *status_handle.lock() = ProcStatus::Stopped;
                 runs.lock().remove(&run_id);
+                log.detach(run_id);
                 return;
             };
             let stdout = child.stdout.take();
@@ -509,6 +546,8 @@ impl ProcService {
             )));
             handle.pid_slot.lock().take();
             runs.lock().remove(&run_id);
+            // 运行结束：释放日志镜像句柄与 map 条目，避免长驻 daemon 持续累积
+            log.detach(run_id);
         });
     }
 
@@ -624,8 +663,17 @@ where
                     // 就绪判定（兜底正则）
                     if let Some(rd) = classify_startup_line(&line) {
                         let is_fail = matches!(rd, Readiness::Error);
-                        if *status.lock() == ProcStatus::Starting {
-                            *status.lock() = if is_fail { ProcStatus::Error } else { ProcStatus::Running };
+                        // 检查与写入放在同一把锁内，避免与端口探测并行推进时互相覆盖
+                        let advanced = {
+                            let mut g = status.lock();
+                            if *g == ProcStatus::Starting {
+                                *g = if is_fail { ProcStatus::Error } else { ProcStatus::Running };
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if advanced {
                             let st_str = if is_fail { "error" } else { "running" };
                             log::info!("run {run_id} 日志判定 → {st_str}");
                             let st = serde_json::json!({ "run_id": run_id, "status": st_str });
@@ -697,6 +745,16 @@ fn cmd_contains(cmd: &str, spec: &ProcessSpec) -> bool {
         }
     }
     false
+}
+
+/// 检查持久化的 spec 是否包含脱敏占位符（敏感 argv / env 值曾被替换）。
+///
+/// 这类 spec 不能直接重放：重放会把 `«redacted»` 当真实密码/令牌传给 JVM。
+fn spec_has_redaction(spec: &ProcessSpec) -> bool {
+    if spec.argv().iter().any(|a| a.contains(REDACTED)) {
+        return true;
+    }
+    spec.env_vars.contains(REDACTED)
 }
 
 /// 由 spec 反构造 spawn 请求（env 已脱敏者剔除，无法回填空密；文档化限制）。
@@ -867,5 +925,29 @@ mod tests {
         assert_eq!(req.env_vars.get("PORT").map(|s| s.as_str()), Some("8080"));
         assert_eq!(req.argv, vec!["java", "-jar", "app.jar"]);
         assert_eq!(req.startup_port, Some(8080));
+        assert!(spec_has_redaction(&spec));
+    }
+
+    #[test]
+    fn spec_has_redaction_detects_redacted_argv_and_clean_spec() {
+        let mut spec = ProcessSpec {
+            run_id: 1,
+            project_id: "p".into(),
+            module_name: "m".into(),
+            main_class: None,
+            classpath_key: None,
+            jvm_args: r#"["java","-Dspring.datasource.password=«redacted»","-jar","app.jar"]"#.into(),
+            env_vars: "{}".into(),
+            working_dir: r"C:\work".into(),
+            dev_mode: false,
+            auto_restart: false,
+            log_file: String::new(),
+            launcher_version: String::new(),
+            startup_port: None,
+            created_at: 0,
+        };
+        assert!(spec_has_redaction(&spec));
+        spec.jvm_args = r#"["java","-jar","app.jar"]"#.into();
+        assert!(!spec_has_redaction(&spec));
     }
 }

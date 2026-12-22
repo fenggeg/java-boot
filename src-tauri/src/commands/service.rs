@@ -75,36 +75,36 @@ pub fn update_project_env(
     maven_home: Option<Option<String>>,
     env_vars: Option<Option<String>>,
 ) -> AppResult<()> {
-    // 路径规范化：去除首尾空白，统一正斜杠为反斜杠（Windows），去除多余分隔符
+    // 路径规范化：空串 = 清空（返回 Some(None) → DB 存 NULL）；
+    // 非空则去除首尾空白，统一正斜杠为反斜杠（Windows），去除多余分隔符
     let normalize = |s: Option<Option<String>>| -> Option<Option<String>> {
         s.map(|inner| {
-            inner.map(|v| {
+            inner.and_then(|v| {
                 let trimmed = v.trim();
                 if trimmed.is_empty() {
-                    String::new()
-                } else {
-                    // 统一斜杠方向，合并连续反斜杠（但保留 UNC 前缀 \\）
-                    let mut result = String::with_capacity(trimmed.len());
-                    let mut prev_bs = false;
-                    for (i, c) in trimmed.chars().enumerate() {
-                        if c == '/' {
-                            result.push('\\');
-                            prev_bs = true;
-                        } else if c == '\\' {
-                            // 保留 UNC 路径开头的双反斜杠
-                            if i < 2 && trimmed.starts_with(r"\\") {
-                                result.push('\\');
-                            } else if !prev_bs {
-                                result.push('\\');
-                            }
-                            prev_bs = true;
-                        } else {
-                            result.push(c);
-                            prev_bs = false;
-                        }
-                    }
-                    result
+                    return None;
                 }
+                // 统一斜杠方向，合并连续反斜杠（但保留 UNC 前缀 \\）
+                let mut result = String::with_capacity(trimmed.len());
+                let mut prev_bs = false;
+                for (i, c) in trimmed.chars().enumerate() {
+                    if c == '/' {
+                        result.push('\\');
+                        prev_bs = true;
+                    } else if c == '\\' {
+                        // 保留 UNC 路径开头的双反斜杠
+                        if i < 2 && trimmed.starts_with(r"\\") {
+                            result.push('\\');
+                        } else if !prev_bs {
+                            result.push('\\');
+                        }
+                        prev_bs = true;
+                    } else {
+                        result.push(c);
+                        prev_bs = false;
+                    }
+                }
+                Some(result)
             })
         })
     };

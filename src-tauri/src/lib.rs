@@ -12,6 +12,7 @@ pub mod port;
 pub mod process;
 pub mod project_fs;
 pub mod secret;
+pub mod sha256;
 pub mod update;
 pub mod util;
 pub mod watcher;
@@ -95,9 +96,21 @@ impl RotatingLogWriter {
         let backup = self.path.with_extension("log.1");
         let _ = std::fs::remove_file(&backup);
         let _ = std::fs::rename(&self.path, &backup);
-        log::info!("日志超过 {}MB，已轮转为 {}", LOG_MAX_BYTES / 1024 / 1024, backup.display());
         self.open()?;
         self.written = 0;
+        // 注意：绝不能在这里调用 log::*！env_logger 会把 Pipe writer 包在
+        // std::sync::Mutex 中，并在持锁期间回调本 writer 的 write()；
+        // 重入 logger 会再次锁同一把非重入锁 → 必然死锁。直接写入新文件即可。
+        if let Some(f) = self.file.as_mut() {
+            let marker = format!(
+                "[{} INFO  javaboot::log] 日志超过 {}MB，已轮转为 {}\n",
+                chrono::Local::now().format("%Y-%m-%dT%H:%M:%S"),
+                LOG_MAX_BYTES / 1024 / 1024,
+                backup.display()
+            );
+            let n = f.write(marker.as_bytes())?;
+            self.written = n as u64;
+        }
         Ok(())
     }
 
@@ -507,3 +520,28 @@ pub fn run() {
     }
 }
 
+
+#[cfg(test)]
+mod log_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn rotate_without_logging_does_not_deadlock() {
+        let dir = std::env::temp_dir().join(format!(
+            "javaboot-rot-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("javaboot.log");
+        std::fs::write(&path, b"old-content").unwrap();
+        let mut w = RotatingLogWriter::new(path.clone());
+        w.written = LOG_MAX_BYTES;
+        // 若 rotate 内再次调用 log::info! 并持有外部 logger 锁会死锁；
+        // 这里验证 rotate 本身能在无 logger 环境下正常完成并写入新文件。
+        w.rotate().unwrap();
+        assert!(dir.join("javaboot.log.1").exists());
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("已轮转"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

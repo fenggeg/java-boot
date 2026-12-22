@@ -59,7 +59,12 @@ fn read_tail(path: &std::path::Path, max_lines: usize) -> String {
     };
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
-    lines[start..].join("\n")
+    // 日志行可能包含内嵌密码/令牌（如历史版本打印的启动命令），导出前逐行脱敏
+    lines[start..]
+        .iter()
+        .map(|l| jb_core::redact::redact_value_content(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 关键环境变量：仅导出排障常用项，PATH 截断避免诊断包过大。

@@ -21,13 +21,16 @@ pub fn encrypt(plain: &str) -> AppResult<String> {
     #[cfg(not(windows))]
     {
         let _ = plain;
-        Ok(String::new())
+        // 非 Windows 无 DPAPI：返回错误让调用方降级为明文，绝不能返回空串把值抹掉
+        Err(crate::error::AppError::Other("DPAPI 仅支持 Windows".into()))
     }
 }
 
 /// 解密落库值：`dpapi:<hex>` 前缀才尝试解密，其余原样返回。
-/// 解密失败（用户 profile 变更 / 跨机器拷贝）返回占位提示，不抛错——
-/// 单个变量解密失败不应阻断整个服务列表加载。
+///
+/// 解密失败（用户 profile 变更 / 跨机器拷贝 / 数据损坏）时**保留原始密文**并返回，
+/// 而不是返回占位文本：这样用户打开配置再保存时，原密文可原样回写不会被覆盖丢失；
+/// 前端识别 `dpapi:` 前缀后以「无法解密，原密文已保留」提示，重新输入新值即可替换。
 pub fn decrypt(stored: &str) -> String {
     if let Some(hex) = stored.strip_prefix(DPAPI_PREFIX) {
         #[cfg(windows)]
@@ -35,15 +38,22 @@ pub fn decrypt(stored: &str) -> String {
             match hex_decode(hex) {
                 Some(bytes) => match dpapi_unprotect(&bytes) {
                     Ok(plain) => plain,
-                    Err(e) => format!("<无法解密: {}>", e),
+                    Err(e) => {
+                        log::warn!("DPAPI 解密失败，保留原密文: {}", e);
+                        stored.to_string()
+                    }
                 },
-                None => "<无法解密: 非法编码>".to_string(),
+                None => {
+                    log::warn!("DPAPI 密文非法编码，保留原值");
+                    stored.to_string()
+                }
             }
         }
         #[cfg(not(windows))]
         {
             let _ = hex;
-            "<无法解密: 仅支持 Windows>".to_string()
+            log::warn!("当前平台不支持 DPAPI 解密，保留原密文");
+            stored.to_string()
         }
     } else {
         stored.to_string()
@@ -237,6 +247,78 @@ fn write_json_entry(out: &mut String, key: &str, value: &str, secret: bool) -> s
     }
 }
 
+/// 导入配置时合并环境变量 JSON（明文，返回后由调用方再加密落库）。
+///
+/// - 导出时 `secret: true` 的值会被脱敏为 `******`；导入时遇到该占位符：
+///   - 本机已有同名条目 → 沿用本机明文值（merge 不覆盖本地密钥）；
+///   - 本机没有 → 值置空并保留 `secret: true`，提示用户重新填写。
+/// - 其他条目按 key 覆盖；本机存在但导入文件没有的条目保留。
+/// - `imported` 为空 → 保持 `existing` 不变。
+pub fn merge_env_vars_json(imported: Option<&str>, existing: Option<&str>) -> Option<String> {
+    let imported_trim = imported.map(str::trim).filter(|s| !s.is_empty());
+    let existing_trim = existing.map(str::trim).filter(|s| !s.is_empty());
+    let Some(imported_str) = imported_trim else {
+        return existing_trim.map(|s| s.to_string());
+    };
+
+    let imported_entries: Vec<EnvVarJsonEntry> = match serde_json::from_str(imported_str) {
+        Ok(v) => v,
+        Err(_) => {
+            // 导入文件里的 env_vars 非法：不要用它覆盖本地配置
+            return existing_trim
+                .map(|s| s.to_string())
+                .or_else(|| Some(imported_str.to_string()));
+        }
+    };
+    let existing_entries: Vec<EnvVarJsonEntry> = existing_trim
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+
+    let mut out: Vec<EnvVarJsonEntry> = Vec::new();
+    for e in existing_entries {
+        let key = e.key.trim().to_string();
+        if key.is_empty() || out.iter().any(|x| x.key == key) {
+            continue;
+        }
+        out.push(EnvVarJsonEntry { key, value: e.value, secret: e.secret });
+    }
+
+    for imp in imported_entries {
+        let key = imp.key.trim().to_string();
+        if key.is_empty() {
+            continue;
+        }
+        let masked = imp.secret && (imp.value == "******" || imp.value == "«redacted»");
+        let (value, secret) = if masked {
+            match out.iter().find(|x| x.key == key) {
+                Some(local) if !local.value.is_empty() => (local.value.clone(), true),
+                _ => (String::new(), true),
+            }
+        } else {
+            (imp.value, imp.secret)
+        };
+        if let Some(slot) = out.iter_mut().find(|x| x.key == key) {
+            slot.value = value;
+            slot.secret = secret;
+        } else {
+            out.push(EnvVarJsonEntry { key, value, secret });
+        }
+    }
+
+    if out.is_empty() {
+        return None;
+    }
+    let mut json = String::from("[");
+    for (i, e) in out.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        let _ = write_json_entry(&mut json, &e.key, &e.value, e.secret);
+    }
+    json.push(']');
+    Some(json)
+}
+
 // ================================================================
 // hex 编解码（无 base64 依赖；DPAPI blob 短，hex 足够）
 // ================================================================
@@ -282,6 +364,33 @@ mod tests {
         assert_eq!(decrypt("plain-value"), "plain-value");
         assert!(!is_encrypted("plain-value"));
         assert!(!is_encrypted(""));
+    }
+
+    #[test]
+    fn decrypt_failure_keeps_ciphertext() {
+        // 非法密文不抛错、不丢原值：保存时能原样回写，避免永久覆盖
+        let broken = "dpapi:not-a-valid-hex";
+        assert_eq!(decrypt(broken), broken);
+        let broken2 = "dpapi:00ff";
+        assert_eq!(decrypt(broken2), broken2);
+    }
+
+    #[test]
+    fn merge_env_vars_preserves_local_secret_and_empty_new_masked() {
+        let existing = r#"[{"key":"DB_PASSWORD","value":"local-secret","secret":true},{"key":"LOCAL_ONLY","value":"x"}]"#;
+        let imported = r#"[{"key":"DB_PASSWORD","value":"******","secret":true},{"key":"NEW_SECRET","value":"******","secret":true},{"key":"PORT","value":"8080"}]"#;
+        let merged = merge_env_vars_json(Some(imported), Some(existing)).unwrap();
+        assert!(merged.contains(r#""key":"DB_PASSWORD","value":"local-secret","secret":true"#));
+        assert!(merged.contains(r#""key":"NEW_SECRET","value":"","secret":true"#));
+        assert!(merged.contains(r#""key":"PORT","value":"8080""#));
+        assert!(merged.contains(r#""key":"LOCAL_ONLY","value":"x""#));
+        assert!(!merged.contains("******"));
+
+        // 导入文件没有 env_vars → 保持本地不变
+        assert_eq!(
+            merge_env_vars_json(None, Some(existing)).as_deref(),
+            Some(existing)
+        );
     }
 
     #[test]

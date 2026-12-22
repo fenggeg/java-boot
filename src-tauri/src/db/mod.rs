@@ -4,6 +4,7 @@ pub mod schema;
 use chrono::Utc;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
+use rusqlite::OptionalExtension;
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -43,6 +44,18 @@ fn decrypt_project_env(mut p: Project) -> Project {
 /// 写库前加密：`secret: true` 条目值加密落库
 fn encrypt_env_vars_for_store(ev: &str) -> String {
     crate::secret::encrypt_env_vars_json(ev)
+}
+
+/// 空串 / 纯空白视为「清空」→ 存 NULL。
+///
+/// Tauri 命令参数 `Option<Option<String>>` 无法从 JSON 区分「不修改」与「清空」，
+/// 前端约定用空字符串表达清空；这里统一转成 NULL，避免库中残留空串。
+fn clear_if_blank(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
 }
 
 /// 全局数据库连接池（r2d2 管理的多连接池，支持并发读取）
@@ -328,11 +341,11 @@ pub fn update_service(
         }
         if let Some(mo) = maven_opts {
             sets.push("maven_opts = ?".to_string());
-            values.push(mo.map(|s| s.to_string()).into());
+            values.push(mo.and_then(clear_if_blank).into());
         }
         if let Some(pf) = profiles {
             sets.push("profiles = ?".to_string());
-            values.push(pf.map(|s| s.to_string()).into());
+            values.push(pf.and_then(clear_if_blank).into());
         }
         if let Some(dm) = dev_mode {
             sets.push("dev_mode = ?".to_string());
@@ -340,16 +353,16 @@ pub fn update_service(
         }
         if let Some(mc) = main_class {
             sets.push("main_class = ?".to_string());
-            values.push(mc.map(|s| s.to_string()).into());
+            values.push(mc.and_then(clear_if_blank).into());
         }
         if let Some(op) = override_properties {
             sets.push("override_properties = ?".to_string());
-            values.push(op.map(|s| s.to_string()).into());
+            values.push(op.and_then(clear_if_blank).into());
         }
         if let Some(ev) = env_vars {
             sets.push("env_vars = ?".to_string());
-            // 敏感条目 DPAPI 加密后落库
-            let stored = ev.map(encrypt_env_vars_for_store);
+            // 空串 = 清空；非空：敏感条目 DPAPI 加密后落库
+            let stored = ev.and_then(|s| clear_if_blank(s).map(|v| encrypt_env_vars_for_store(&v)));
             values.push(stored.into());
         }
 
@@ -389,20 +402,23 @@ pub fn update_project_env(
     with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
         if let Some(jh) = java_home {
+            // 空串 = 清空（存 NULL），恢复「使用系统默认」
+            let cleaned = jh.filter(|s| !s.trim().is_empty());
             tx.execute(
                 "UPDATE projects SET java_home = ?1 WHERE id = ?2",
-                rusqlite::params![jh, id],
+                rusqlite::params![cleaned, id],
             )?;
         }
         if let Some(mh) = maven_home {
+            let cleaned = mh.filter(|s| !s.trim().is_empty());
             tx.execute(
                 "UPDATE projects SET maven_home = ?1 WHERE id = ?2",
-                rusqlite::params![mh, id],
+                rusqlite::params![cleaned, id],
             )?;
         }
         if let Some(ev) = env_vars {
-            // 敏感条目 DPAPI 加密后落库
-            let stored = ev.map(encrypt_env_vars_for_store);
+            // 空串 = 清空；非空：敏感条目 DPAPI 加密后落库
+            let stored = ev.and_then(|s| clear_if_blank(s).map(|v| encrypt_env_vars_for_store(&v)));
             tx.execute(
                 "UPDATE projects SET env_vars = ?1 WHERE id = ?2",
                 rusqlite::params![stored, id],
@@ -493,6 +509,258 @@ pub fn set_dependencies(service_id: &str, depends_on_ids: &[String]) -> AppResul
         }
         tx.commit()?;
         Ok(())
+    })
+}
+
+// ============================ 配置导入/导出（事务） ============================
+
+/// 导入文件中的项目数据（由 commands::config_io 转换后传入）
+#[derive(Debug, Clone)]
+pub struct ImportProject {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub java_home: Option<String>,
+    pub maven_home: Option<String>,
+    pub env_vars: Option<String>,
+}
+
+/// 导入文件中的服务数据
+#[derive(Debug, Clone)]
+pub struct ImportService {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub pom_path: String,
+    pub working_dir: String,
+    pub auto_restart: bool,
+    pub maven_opts: Option<String>,
+    pub profiles: Option<String>,
+    pub main_class: Option<String>,
+    pub dev_mode: bool,
+    pub override_properties: Option<String>,
+    pub env_vars: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ImportCounts {
+    pub projects_created: usize,
+    pub services_created: usize,
+    pub services_updated: usize,
+    pub services_skipped: usize,
+}
+
+fn decrypt_env_raw(raw: Option<String>) -> Option<String> {
+    raw.map(|ev| {
+        if ev.contains(crate::secret::DPAPI_PREFIX) {
+            crate::secret::decrypt_env_vars_json(&ev)
+        } else {
+            ev
+        }
+    })
+}
+
+/// 在单个事务内导入配置。
+///
+/// - `replace = true`：清空全部项目/服务/依赖后重建
+/// - `replace = false`（merge）：项目按 `root_path` 匹配，服务按 `(project, name)` 匹配
+/// - 环境变量按 key 合并：导入文件中的 `******` 占位符不会覆盖本地密钥
+/// - 依赖关系对导入过的服务做全量同步（不再只追加）
+pub fn import_config_tx(
+    projects: &[ImportProject],
+    services: &[ImportService],
+    dependencies: &[(String, String)],
+    replace: bool,
+) -> AppResult<ImportCounts> {
+    with_conn(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let mut counts = ImportCounts::default();
+
+        if replace {
+            tx.execute("DELETE FROM service_dependencies", [])?;
+            tx.execute("DELETE FROM service_run_pids", [])?;
+            tx.execute("DELETE FROM services", [])?;
+            tx.execute("DELETE FROM projects", [])?;
+        }
+
+        // ---- 项目 ----
+        let mut project_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for p in projects {
+            let existing = tx
+                .query_row(
+                    "SELECT id, java_home, maven_home, env_vars FROM projects WHERE root_path = ?1",
+                    rusqlite::params![p.root_path],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let local_id = match existing {
+                Some((id, local_jh, local_mh, local_env_raw)) => {
+                    let local_plain = decrypt_env_raw(local_env_raw);
+                    let merged_env = crate::secret::merge_env_vars_json(
+                        p.env_vars.as_deref(),
+                        local_plain.as_deref(),
+                    );
+                    let stored_env = merged_env.map(|s| encrypt_env_vars_for_store(&s));
+                    // 路径与本机环境强相关：本机已有则保留，仅在缺失时用导入值补全
+                    let jh = local_jh
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| p.java_home.clone().filter(|s| !s.trim().is_empty()));
+                    let mh = local_mh
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| p.maven_home.clone().filter(|s| !s.trim().is_empty()));
+                    tx.execute(
+                        "UPDATE projects SET java_home = ?1, maven_home = ?2, env_vars = ?3 WHERE id = ?4",
+                        rusqlite::params![jh, mh, stored_env, id],
+                    )?;
+                    id
+                }
+                None => {
+                    let id = Uuid::new_v4().to_string();
+                    let merged_env =
+                        crate::secret::merge_env_vars_json(p.env_vars.as_deref(), None);
+                    let stored_env = merged_env.map(|s| encrypt_env_vars_for_store(&s));
+                    tx.execute(
+                        "INSERT INTO projects (id, name, root_path, java_home, maven_home, env_vars, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                        rusqlite::params![
+                            id,
+                            p.name,
+                            p.root_path,
+                            p.java_home,
+                            p.maven_home,
+                            stored_env,
+                            Utc::now().to_rfc3339()
+                        ],
+                    )?;
+                    counts.projects_created += 1;
+                    id
+                }
+            };
+            project_map.insert(p.id.clone(), local_id);
+        }
+
+        // ---- 服务 ----
+        let mut service_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut touched: Vec<String> = Vec::new();
+        for s in services {
+            let local_project_id = match &s.project_id {
+                Some(pid) => match project_map.get(pid) {
+                    Some(v) => Some(v.clone()),
+                    None => {
+                        // 服务引用了导入文件中不存在的项目：跳过并计数
+                        counts.services_skipped += 1;
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            let existing = if replace {
+                None
+            } else {
+                // SQLite 中 `IS` 可安全比较 NULL 与非 NULL
+                tx.query_row(
+                    "SELECT id, env_vars FROM services WHERE name = ?1 AND project_id IS ?2",
+                    rusqlite::params![s.name, local_project_id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?
+            };
+            let local_id = match existing {
+                Some((id, local_env_raw)) => {
+                    let local_plain = decrypt_env_raw(local_env_raw);
+                    let merged = crate::secret::merge_env_vars_json(
+                        s.env_vars.as_deref(),
+                        local_plain.as_deref(),
+                    );
+                    let stored = merged.map(|v| encrypt_env_vars_for_store(&v));
+                    tx.execute(
+                        "UPDATE services SET auto_restart=?1, maven_opts=?2, profiles=?3, dev_mode=?4, override_properties=?5, env_vars=?6 WHERE id=?7",
+                        rusqlite::params![
+                            s.auto_restart as i32,
+                            s.maven_opts,
+                            s.profiles,
+                            s.dev_mode as i32,
+                            s.override_properties,
+                            stored,
+                            id
+                        ],
+                    )?;
+                    counts.services_updated += 1;
+                    id
+                }
+                None => {
+                    let id = Uuid::new_v4().to_string();
+                    let merged =
+                        crate::secret::merge_env_vars_json(s.env_vars.as_deref(), None);
+                    let stored = merged.map(|v| encrypt_env_vars_for_store(&v));
+                    tx.execute(
+                        "INSERT INTO services (id, name, pom_path, working_dir, project_id, auto_restart, maven_opts, profiles, main_class, dev_mode, override_properties, env_vars, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                        rusqlite::params![
+                            id,
+                            s.name,
+                            s.pom_path,
+                            s.working_dir,
+                            local_project_id,
+                            s.auto_restart as i32,
+                            s.maven_opts,
+                            s.profiles,
+                            s.main_class,
+                            s.dev_mode as i32,
+                            s.override_properties,
+                            stored,
+                            Utc::now().to_rfc3339()
+                        ],
+                    )?;
+                    counts.services_created += 1;
+                    id
+                }
+            };
+            service_map.insert(s.id.clone(), local_id.clone());
+            if !touched.contains(&local_id) {
+                touched.push(local_id);
+            }
+        }
+
+        // ---- 依赖：对导入过的服务全量替换（bundle 内 ID → 本地 ID） ----
+        let mut dep_map: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (sid, dep) in dependencies {
+            let (Some(ls), Some(ld)) = (service_map.get(sid), service_map.get(dep)) else {
+                continue;
+            };
+            if ls == ld {
+                continue;
+            }
+            let entry = dep_map.entry(ls.clone()).or_default();
+            if !entry.contains(ld) {
+                entry.push(ld.clone());
+            }
+        }
+        for local_sid in &touched {
+            tx.execute(
+                "DELETE FROM service_dependencies WHERE service_id = ?1",
+                rusqlite::params![local_sid],
+            )?;
+            if let Some(deps) = dep_map.get(local_sid) {
+                for dep in deps {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO service_dependencies (service_id, depends_on) VALUES (?1, ?2)",
+                        rusqlite::params![local_sid, dep],
+                    )?;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(counts)
     })
 }
 
@@ -588,4 +856,16 @@ pub fn load_all_run_pids() -> AppResult<Vec<(String, u32, String)>> {
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clear_if_blank;
+
+    #[test]
+    fn clear_if_blank_maps_empty_to_none() {
+        assert_eq!(clear_if_blank(""), None);
+        assert_eq!(clear_if_blank("   \t\n"), None);
+        assert_eq!(clear_if_blank(" -Xmx512m "), Some(" -Xmx512m ".to_string()));
+    }
 }

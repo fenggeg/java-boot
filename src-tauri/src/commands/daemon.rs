@@ -97,19 +97,21 @@ pub async fn daemon_recovery_list(
         .await
 }
 
-/// 崩溃恢复：接管监控某存活进程。
+/// 崩溃恢复：接管监控某存活进程。返回 daemon 分配的 run_id。
 #[tauri::command]
 pub async fn daemon_recovery_takeover(
     state: tauri::State<'_, std::sync::Arc<ipc::IpcState>>,
     pid: u32,
-) -> AppResult<()> {
-    state
+) -> AppResult<i64> {
+    let v = state
         .request::<serde_json::Value>(
             jb_core::protocol::method::RECOVERY_TAKEOVER,
             serde_json::json!({ "pid": pid }),
         )
         .await?;
-    Ok(())
+    v.get("run_id")
+        .and_then(|x| x.as_i64())
+        .ok_or_else(|| AppError::Other("响应缺少 run_id".into()))
 }
 
 /// 崩溃恢复：干净重启（用原 spec，新 run_id，日志续传）。

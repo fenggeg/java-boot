@@ -66,6 +66,12 @@ impl LogPipeline {
     ///
     /// 镜像落在 launcher 数据目录（`run_logs::run_log_dir`），不再写入用户项目
     /// `<working_dir>/.javaboot/`，避免污染用户源码树。
+    /// 解除一个 run 的镜像目标并关闭文件句柄，避免 run 结束后句柄与 map 条目长期泄漏。
+    pub fn detach(&self, run_id: i64) {
+        self.infos.lock().remove(&run_id);
+        self.files.lock().remove(&run_id);
+    }
+
     pub fn attach(&self, run_id: i64, working_dir: &str, module: &str) -> PathBuf {
         let dir = crate::run_logs::run_log_dir(working_dir);
         let path = dir.join(format!("{}.log", sanitize(module)));

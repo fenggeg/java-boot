@@ -85,10 +85,65 @@ pub fn get_service_dependencies(id: String) -> AppResult<Vec<String>> {
     db::list_dependencies(&id)
 }
 
-/// 设置服务的依赖列表（全量替换）
+/// 设置服务的依赖列表（全量替换）。
+///
+/// 写入前校验：依赖服务必须存在，且不允许形成循环依赖（保存即拒绝，
+/// 而不是等到启动编排时才报错）。
 #[tauri::command]
 pub fn set_service_dependencies(id: String, depends_on_ids: Vec<String>) -> AppResult<()> {
-    db::set_dependencies(&id, &depends_on_ids)
+    db::get_service(&id)?;
+    let mut cleaned: Vec<String> = Vec::new();
+    for dep in depends_on_ids {
+        if dep == id || cleaned.contains(&dep) {
+            continue;
+        }
+        db::get_service(&dep)?;
+        cleaned.push(dep);
+    }
+    let all = db::list_all_dependencies()?;
+    if would_create_cycle(&id, &cleaned, &all) {
+        return Err(crate::error::AppError::Other(
+            "保存失败：配置的依赖关系形成了循环依赖".into(),
+        ));
+    }
+    db::set_dependencies(&id, &cleaned)
+}
+
+/// 以现有依赖图为基础（替换掉 `service_id` 的出边）判断新增依赖是否成环。
+fn would_create_cycle(
+    service_id: &str,
+    depends_on: &[String],
+    all: &[db::Dependency],
+) -> bool {
+    use std::collections::{HashMap, HashSet};
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for d in all {
+        // 出边由本次写入全量替换，旧边不参与判断
+        if d.service_id == service_id {
+            continue;
+        }
+        adj.entry(d.service_id.as_str())
+            .or_default()
+            .push(d.depends_on.as_str());
+    }
+    for dep in depends_on {
+        adj.entry(service_id).or_default().push(dep.as_str());
+    }
+    let mut stack: Vec<&str> = vec![service_id];
+    let mut visited: HashSet<&str> = HashSet::new();
+    while let Some(cur) = stack.pop() {
+        if let Some(nexts) = adj.get(cur) {
+            for next in nexts {
+                if *next == service_id {
+                    return true;
+                }
+                if visited.insert(*next) {
+                    stack.push(*next);
+                }
+            }
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -112,3 +167,28 @@ pub fn get_startup_waterfall(id: String) -> Vec<process::waterfall::PhaseTiming>
     process::waterfall::get(&id)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dep(a: &str, b: &str) -> db::Dependency {
+        db::Dependency {
+            service_id: a.to_string(),
+            depends_on: b.to_string(),
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_detection() {
+        // A -> B -> C；给 C 加依赖 A 会成环
+        let existing = vec![dep("A", "B"), dep("B", "C")];
+        assert!(would_create_cycle("C", &["A".to_string()], &existing));
+        // 给 C 加依赖 D 不成环
+        assert!(!would_create_cycle("C", &["D".to_string()], &existing));
+        // 自依赖已被过滤，但函数本身也应判成环
+        assert!(would_create_cycle("A", &["A".to_string()], &existing));
+        // 替换 A 的旧出边后 A -> C 不成环（B -> C 保留）
+        assert!(!would_create_cycle("A", &["C".to_string()], &existing));
+    }
+}
