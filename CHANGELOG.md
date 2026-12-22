@@ -5,7 +5,38 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.24.0...HEAD)
+## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.25.0...HEAD)
+
+## [0.25.0] - 2026-12-22
+
+### 修复
+
+- **日志轮转死锁**：`RotatingLogWriter::rotate()` 在 env_logger 持 writer 锁期间回调 `log::info!` 重入同一把非重入锁，日志达到 5MB 时整个日志系统卡死；改为直接向新文件写入轮转标记
+- **daemon IPC 握手挂起**：鉴权失败/协议不兼容等错误响应曾导致客户端继续等待下一行而永久挂起；现在错误响应立即返回、握手加 5s 超时、失败后指数退避，并校验协议版本与最低客户端版本
+- **配置清空无效**：前端清空 Profiles / JVM 参数 / 环境变量 / 覆盖属性 / 项目 JDK、Maven 路径时发送 `null` 被后端当成「不修改」；改用空串表达清空并在写库前统一转 NULL
+- **配置导入覆盖敏感值**：merge 导入不再用导出占位符 `******` 覆盖本机密钥；导入改为单事务，replace 模式先停止全部服务，依赖关系全量同步；导入后前端完整重载 store
+- **DPAPI 解密失败保留原密文**：解密失败不再返回占位文本导致下次保存覆盖密文，前端以「无法解密，原密文已保留」展示；非 Windows 加密失败不再返回空串抹掉值
+- **崩溃恢复/纳管**：`recovery.takeover` 返回真实 `run_id`（修复本地进程纳管映射到 0）；启动参数含脱敏敏感值的 spec 拒绝干净重启并明确报错
+- **daemon 资源泄漏**：会话断开先 abort 事件订阅再等待写线程（防止 `writer.await` 永久阻塞）；run 结束/接管停止释放日志镜像句柄与字节账本
+- **JVM 诊断**：输出截断按 UTF-8 字符边界避免 panic；超时设置 `kill_on_drop` 防止 jstack/jmap 孤儿进程
+- **敏感参数入日志**：启动 java 命令与 mvn 命令日志统一经 `jb_core::redact::redact_argv` 脱敏；诊断包日志尾部逐行脱敏
+- **daemon 断连后停止无效**：委托启动同步 `handle.pid`，本地停止分支回退 `runtime.pid`；daemon 重连后自动重建映射
+- **其他**：`refreshDaemon` IPC 异常兜底；端口工具按 (port, pid) 去重并禁止结束自身/托管服务/系统关键 PID；依赖保存时校验循环依赖；daemon 版本号纳入 `version:sync` 与发布同版本
+- **日志级别识别**：修复 `IllegalStateException` 等 Java 异常类名因缺少前词边界被误判为 INFO 的问题
+
+### 新增
+
+- **更新包完整性校验**：新增纯 Rust SHA-256 实现；下载与安装时校验资产 `digest` 与大小，不匹配即删除安装包并拒绝安装；Windows 下叠加 Authenticode（WinVerifyTrust）校验，签名无效拒绝安装、未签名仅告警
+- **前端测试**：引入 Vitest（兼容 Vite 5 的 2.1.x），覆盖 `envVars`（含 DPAPI 密文保留）、`jvmOpts`、`logLines` 纯逻辑，`npm test` 可运行
+- **CI 增强**：新增 `windows-latest` Rust job（前端构建 + daemon 资源构建 + `cargo check --workspace --all-targets` + `cargo test --workspace`）；前端 job 增加 `npm test`
+- **daemon schema 版本化迁移**：`PRAGMA user_version` 管理，新库建表、旧库按版本迁移、高版本库拒绝打开防降级损坏
+
+### 优化
+
+- daemon 端口就绪探测启用：从启动参数解析 `-Dserver.port` / `--server.port` 作为 `startup_port`（此前恒为 None）
+- CSP 收紧：移除 `wasm-unsafe-eval`，增加 `object-src 'none'` 与 `base-uri 'self'`
+- 更新下载失败路径清理取消令牌与半成品文件
+- 端口工具不再 `System::new_all()` 全量刷新，仅刷新进程列表
 
 ## [0.24.0] - 2026-11-30
 
