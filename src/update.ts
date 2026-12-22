@@ -21,6 +21,10 @@ export interface UpdateInfo {
   pub_date: string;
   /** 安装包大小（展示用） */
   download_size: string;
+  /** 安装包字节数（下载后校验大小用，0 表示未知） */
+  download_bytes: number;
+  /** 安装包 SHA-256（小写 hex，空串表示元数据未提供） */
+  download_sha256: string;
   /** 更新日志（markdown 格式） */
   notes: string;
   /** 安装包下载地址（供后端下载使用） */
@@ -48,6 +52,8 @@ interface GithubReleaseAsset {
   name: string;
   size: number;
   browser_download_url: string;
+  /** GitHub Releases API 的 asset 摘要，格式 `sha256:<hex>`（可选） */
+  digest?: string | null;
 }
 
 interface GithubRelease {
@@ -98,6 +104,14 @@ function isNewerVersion(remote: string, current: string): boolean {
 }
 
 /** 从 assets 中挑选安装包（排除签名/清单等辅助文件） */
+/** 归一化 asset digest：仅接受 64 位 hex（支持 `sha256:` 前缀），否则返回空串 */
+export function normalizeAssetDigest(asset: GithubReleaseAsset | null): string {
+  const raw = (asset?.digest ?? "").trim().toLowerCase();
+  if (!raw) return "";
+  const hex = raw.startsWith("sha256:") ? raw.slice("sha256:".length) : raw;
+  return /^[0-9a-f]{64}$/.test(hex) ? hex : "";
+}
+
 function pickInstallerAsset(
   assets: GithubReleaseAsset[]
 ): GithubReleaseAsset | null {
@@ -164,6 +178,8 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
       version: release.tag_name,
       pub_date: formatDate(release.published_at),
       download_size: "",
+      download_bytes: 0,
+      download_sha256: "",
       notes: "",
       download_url: "",
       release_url: release.html_url,
@@ -176,6 +192,8 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
     version: release.tag_name.replace(/^v/i, ""),
     pub_date: formatDate(release.published_at),
     download_size: asset ? formatSize(asset.size) : "",
+    download_bytes: asset?.size ?? 0,
+    download_sha256: normalizeAssetDigest(asset),
     notes: release.body ?? "",
     download_url: asset?.browser_download_url ?? "",
     release_url: release.html_url,
@@ -189,7 +207,8 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
  */
 export async function downloadAndInstall(
   downloadUrl: string,
-  onProgress: (p: UpdateDownloadProgress) => void
+  onProgress: (p: UpdateDownloadProgress) => void,
+  expected?: { sha256?: string; size?: number }
 ): Promise<string> {
   if (!downloadUrl) {
     throw new Error("更新包下载地址为空");
@@ -199,7 +218,11 @@ export async function downloadAndInstall(
     (event) => onProgress(event.payload)
   );
   try {
-    return await invoke<string>("download_update", {url: downloadUrl});
+    return await invoke<string>("download_update", {
+      url: downloadUrl,
+      expectedSha256: expected?.sha256 || null,
+      expectedSize: expected?.size && expected.size > 0 ? expected.size : null,
+    });
   } finally {
     unlisten();
   }
@@ -221,9 +244,15 @@ export async function cancelUpdate(): Promise<void> {
  * 启动 NSIS 静默安装器（/S /R），当前进程随即退出，
  * 安装器覆盖文件后自动拉起新版本
  */
-export async function relaunchAndInstall(installerPath: string): Promise<void> {
+export async function relaunchAndInstall(
+  installerPath: string,
+  expectedSha256?: string
+): Promise<void> {
   if (!installerPath) {
     throw new Error("尚未下载更新包");
   }
-  await invoke("install_update", {path: installerPath});
+  await invoke("install_update", {
+    path: installerPath,
+    expectedSha256: expectedSha256 || null,
+  });
 }

@@ -31,3 +31,43 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Frontend Tests
+        run: npm test
+
+  rust:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Tauri 编译期需要 frontendDist 目录与 bundle 资源存在
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build daemon resource
+        run: cargo build --release -p javaboot-daemon --manifest-path src-tauri/Cargo.toml
+
+      - name: Cargo check (workspace, all targets)
+        run: cargo check --workspace --all-targets --manifest-path src-tauri/Cargo.toml
+
+      - name: Cargo test (workspace)
+        run: cargo test --workspace --manifest-path src-tauri/Cargo.toml

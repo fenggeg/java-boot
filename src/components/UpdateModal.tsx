@@ -85,7 +85,8 @@ export default function UpdateModal({open, onClose}: Props) {
           setSpeed(p.speed);
           setDlBytes(p.downloaded);
           setTotalBytes(p.total);
-        }
+        },
+        {sha256: info.download_sha256, size: info.download_bytes}
       );
       setDownloaded(true);
     } catch (e) {
@@ -114,11 +115,14 @@ export default function UpdateModal({open, onClose}: Props) {
       return;
     }
     try {
-      await relaunchAndInstall(installerPathRef.current);
+      await relaunchAndInstall(
+        installerPathRef.current,
+        info?.download_sha256 || undefined
+      );
     } catch (e) {
       message.error(`重启失败: ${toErrMsg(e)}`);
     }
-  }, [message]);
+  }, [message, info]);
 
   const renderMarkdown = (notes: string) => (
     <div className="file-preview-markdown">

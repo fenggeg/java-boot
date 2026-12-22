@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, AppResult};
+use crate::sha256::sha256_file;
 use crate::util::NoWindow;
 
 /// 下载进度事件名
@@ -107,11 +108,50 @@ fn clean_stale_installers(keep: &std::path::Path) {
     }
 }
 
+/// 校验并归一化 SHA-256（支持 `sha256:<hex>` 与裸 hex；返回小写 64 位 hex）。
+///
+/// `None` / 空串表示元数据未提供哈希（跳过校验）。
+fn normalize_sha256(raw: Option<&str>) -> AppResult<Option<String>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = s.to_ascii_lowercase();
+    let hex = lower.strip_prefix("sha256:").unwrap_or(&lower);
+    if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(Some(hex.to_string()))
+    } else {
+        Err(AppError::Other(format!(
+            "更新包 SHA-256 格式非法（需要 64 位十六进制）: {}",
+            s
+        )))
+    }
+}
+
+/// 校验已落盘安装包的 SHA-256；`expected` 为 None 时跳过并返回 false。
+fn verify_file_sha256(path: &std::path::Path, expected: Option<&str>) -> AppResult<bool> {
+    let Some(want) = expected else {
+        return Ok(false);
+    };
+    let actual = sha256_file(path)
+        .map_err(|e| AppError::Other(format!("计算安装包 SHA-256 失败: {}", e)))?;
+    if actual != want {
+        return Err(AppError::Other(format!(
+            "安装包校验失败：SHA-256 不匹配（期望 {}，实际 {}）",
+            want, actual
+        )));
+    }
+    log::info!("安装包 SHA-256 校验通过: {}", actual);
+    Ok(true)
+}
+
 /// 流式下载安装包，返回落盘路径
 ///
 /// 进度经 `update://progress` 事件推送 `{ percent, downloaded, total, speed }`，
 /// speed 为固定 250ms 窗口实测（Δ字节 ÷ Δ耗时）并轻度 EMA 平滑的速度（字节/秒）。
 /// 按固定间隔节流上报，避免高频事件刷爆前端；空闲超时也会采样，停滞时速度能回落到 0。
+///
+/// `expected_sha256` / `expected_size` 来自更新元数据（GitHub Release asset 的
+/// `digest` / `size`），下载完成后校验，不匹配则删除安装包并报错。
 ///
 /// 下载过程中可通过 `cancel_update` 命令取消：取消后删除半成品文件并返回错误。
 #[tauri::command]
@@ -119,6 +159,8 @@ pub async fn download_update(
     app: AppHandle,
     cancel_state: State<'_, DownloadCancel>,
     url: String,
+    expected_sha256: Option<String>,
+    expected_size: Option<u64>,
 ) -> AppResult<String> {
     if url.is_empty() {
         return Err(AppError::Other("下载地址为空".to_string()));
@@ -130,6 +172,8 @@ pub async fn download_update(
             url.split('/').nth(2).unwrap_or("未知")
         )));
     }
+    let expected_hash = normalize_sha256(expected_sha256.as_deref())?;
+    let expected_bytes = expected_size.filter(|v| *v > 0);
 
     // 注册本次下载的取消令牌；若已有旧令牌（异常残留）先取消旧的
     let token = CancellationToken::new();
@@ -164,6 +208,7 @@ pub async fn download_update(
         .await
         .map_err(|e| AppError::Process(format!("下载请求失败: {}", e)))?;
     if !res.status().is_success() {
+        *safe_lock(&cancel_state.0) = None;
         return Err(AppError::Process(format!(
             "下载服务器返回 {}",
             res.status().as_u16()
@@ -174,6 +219,7 @@ pub async fn download_update(
     // 总大小上限：防止错误/恶意地址写满磁盘。
     const MAX_UPDATE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2GB
     if total > MAX_UPDATE_BYTES {
+        *safe_lock(&cancel_state.0) = None;
         return Err(AppError::Process(format!(
             "更新包过大（{} bytes，上限 {} bytes）",
             total, MAX_UPDATE_BYTES
@@ -218,12 +264,21 @@ pub async fn download_update(
         // 空闲超时也走一轮采样：停滞时速度能及时回落到 0，而不是停留在旧值
         match tokio::time::timeout(SAMPLE_INTERVAL, stream.next()).await {
             Ok(Some(chunk)) => {
-                let chunk = chunk
-                    .map_err(|e| AppError::Process(format!("下载数据流中断: {}", e)))?;
+                let chunk = match chunk {
+                    Ok(c) => c,
+                    Err(e) => {
+                        writer.flush().ok();
+                        drop(writer);
+                        let _ = std::fs::remove_file(&target);
+                        *safe_lock(&cancel_state.0) = None;
+                        return Err(AppError::Process(format!("下载数据流中断: {}", e)));
+                    }
+                };
                 if downloaded + chunk.len() as u64 > MAX_UPDATE_BYTES {
                     writer.flush().ok();
                     drop(writer);
                     let _ = std::fs::remove_file(&target);
+                    *safe_lock(&cancel_state.0) = None;
                     return Err(AppError::Process("更新包超过 2GB 上限，已中止下载".into()));
                 }
                 writer.write_all(&chunk).map_err(AppError::Io)?;
@@ -262,7 +317,32 @@ pub async fn download_update(
             },
         );
     }
-    writer.flush().map_err(AppError::Io)?;
+    writer.flush().map_err(|e| {
+        *safe_lock(&cancel_state.0) = None;
+        AppError::Io(e)
+    })?;
+    // Windows 上必须关闭写句柄后才能读取校验/删除文件
+    drop(writer);
+
+    // 完整性校验：大小 + SHA-256（元数据提供时）
+    if let Some(want_size) = expected_bytes {
+        if downloaded != want_size {
+            let _ = std::fs::remove_file(&target);
+            *safe_lock(&cancel_state.0) = None;
+            return Err(AppError::Process(format!(
+                "安装包大小不匹配（期望 {} 字节，实际 {} 字节），已删除下载文件",
+                want_size, downloaded
+            )));
+        }
+    }
+    if let Err(e) = verify_file_sha256(&target, expected_hash.as_deref()) {
+        let _ = std::fs::remove_file(&target);
+        *safe_lock(&cancel_state.0) = None;
+        return Err(e);
+    }
+    if expected_hash.is_none() {
+        log::warn!("更新元数据未提供 SHA-256，跳过哈希校验");
+    }
 
     // 下载完成：清理取消令牌
     {
@@ -307,8 +387,13 @@ pub async fn cancel_update(cancel_state: State<'_, DownloadCancel>) -> AppResult
 /// 安装器拉起后短暂等待再退出当前进程，确保子进程稳定启动；
 /// 安装器不加入 Job Object、无 kill-on-close，本进程退出不影响其继续安装。
 #[tauri::command]
-pub async fn install_update(app: AppHandle, path: String) -> AppResult<()> {
+pub async fn install_update(
+    app: AppHandle,
+    path: String,
+    expected_sha256: Option<String>,
+) -> AppResult<()> {
     let installer = PathBuf::from(&path);
+    let expected_hash = normalize_sha256(expected_sha256.as_deref())?;
 
     // 安全校验：安装包路径必须位于 update_dir() 内，阻止执行任意路径的可执行文件
     let update_dir = update_dir();
@@ -347,6 +432,24 @@ pub async fn install_update(app: AppHandle, path: String) -> AppResult<()> {
         _ => return Err(AppError::Other("安装包必须是 .exe 文件".to_string())),
     }
 
+    // 安装前再次校验完整性（防止下载后被替换）
+    verify_file_sha256(&installer, expected_hash.as_deref())?;
+
+    // Windows Authenticode 签名校验：已签名但校验失败则拒绝安装；未签名仅告警
+    #[cfg(windows)]
+    match verify_authenticode(&installer) {
+        Ok(SignatureCheck::Signed) => log::info!("安装包 Authenticode 签名校验通过"),
+        Ok(SignatureCheck::Unsigned) => {
+            log::warn!("安装包未签名（Authenticode），跳过签名校验");
+        }
+        Err(e) => {
+            return Err(AppError::Other(format!(
+                "安装包签名校验失败，已中止安装: {}",
+                e
+            )));
+        }
+    }
+
     std::process::Command::new(&installer)
         .arg("/S")
         .arg("/R")
@@ -367,4 +470,112 @@ pub async fn install_update(app: AppHandle, path: String) -> AppResult<()> {
     tokio::time::sleep(Duration::from_millis(800)).await;
     app.exit(0);
     Ok(())
+}
+
+/// Windows Authenticode 签名校验结果
+#[cfg(windows)]
+enum SignatureCheck {
+    Signed,
+    Unsigned,
+}
+
+/// 使用 WinVerifyTrust 校验 PE 文件签名。
+///
+/// - 返回 `Signed`：签名有效且受信任
+/// - 返回 `Unsigned`：文件未签名（`TRUST_E_NOSIGNATURE` / 无签名表单）
+/// - 返回 `Err`：已签名但校验失败（摘要不匹配 / 证书不可信等）
+#[cfg(windows)]
+fn verify_authenticode(path: &std::path::Path) -> Result<SignatureCheck, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, TRUST_E_NOSIGNATURE, TRUST_E_SUBJECT_FORM_UNKNOWN};
+    use windows::Win32::Security::WinTrust::{
+        WinVerifyTrustEx, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
+        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
+        WTD_UI_NONE,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(wide.as_ptr()),
+        hFile: Default::default(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        ..Default::default()
+    };
+    data.Anonymous.pFile = &mut file_info;
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let hr = unsafe { WinVerifyTrustEx(HWND(std::ptr::null_mut()), &mut action, &mut data) };
+    // 释放 WinVerifyTrust 分配的状态数据
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    let _ = unsafe { WinVerifyTrustEx(HWND(std::ptr::null_mut()), &mut action, &mut data) };
+
+    if hr == 0 {
+        return Ok(SignatureCheck::Signed);
+    }
+    let code = hr as u32;
+    if code == TRUST_E_NOSIGNATURE.0 as u32 || code == TRUST_E_SUBJECT_FORM_UNKNOWN.0 as u32 {
+        return Ok(SignatureCheck::Unsigned);
+    }
+    Err(format!("WinVerifyTrust 返回 0x{:08X}", code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_normalization() {
+        let hex = "a".repeat(64);
+        assert_eq!(normalize_sha256(None).unwrap(), None);
+        assert_eq!(normalize_sha256(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_sha256(Some(&hex)).unwrap(),
+            Some(hex.clone())
+        );
+        assert_eq!(
+            normalize_sha256(Some(&format!("SHA256:{}", hex.to_uppercase()))).unwrap(),
+            Some(hex.clone())
+        );
+        assert!(normalize_sha256(Some("abc")).is_err());
+        assert!(normalize_sha256(Some(&"z".repeat(64))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn authenticode_detects_unsigned_executable() {
+        let exe = std::env::current_exe().unwrap();
+        match verify_authenticode(&exe) {
+            Ok(SignatureCheck::Unsigned) => {}
+            Ok(SignatureCheck::Signed) => panic!("测试可执行文件不应带签名"),
+            Err(e) => panic!("WinVerifyTrust 调用失败: {e}"),
+        }
+    }
+
+    #[test]
+    fn verify_file_hash_rejects_mismatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "javaboot-update-hash-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("installer.exe");
+        std::fs::write(&path, b"test payload").unwrap();
+        let want = crate::sha256::sha256_hex(b"test payload");
+        assert!(verify_file_sha256(&path, Some(&want)).unwrap());
+        let bad = "0".repeat(64);
+        assert!(verify_file_sha256(&path, Some(&bad)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
