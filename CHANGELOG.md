@@ -7,6 +7,10 @@
 
 ## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.26.0...HEAD)
 
+### 修复
+
+- **更新下载重定向失败**：GitHub Releases 资产下载已重定向至新 CDN 域名 `release-assets.githubusercontent.com`，原下载白名单未包含该域名，导致更新在重定向阶段失败；现将 `release-assets.githubusercontent.com`、`github-releases.githubusercontent.com` 加入白名单，并展开 reqwest 错误 source 链以显示真实失败原因
+
 ## [0.26.0] - 2026-12-24
 
 ### 新增

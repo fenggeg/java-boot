@@ -23,10 +23,16 @@ use crate::util::NoWindow;
 /// 下载进度事件名
 const PROGRESS_EVENT: &str = "update://progress";
 
-/// 允许的下载域名白名单（GitHub Releases 直链 + CDN + 代理）
+/// 允许的下载域名白名单（GitHub Releases 直链 + GitHub 资产 CDN + 更新代理）
+///
+/// GitHub 下载 release 资产时会 302 到资产 CDN：当前为
+/// `release-assets.githubusercontent.com`，历史/部分场景为
+/// `objects.githubusercontent.com` / `github-releases.githubusercontent.com`。
 const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
     "node-red.gyfwork.cc.cd",
 ];
 
@@ -106,6 +112,22 @@ fn clean_stale_installers(keep: &std::path::Path) {
             }
         }
     }
+}
+
+/// 展开错误及 source 链：reqwest 的顶层错误（如 `error following redirect for url`）
+/// 不包含具体原因，需附带 source 才能看到「重定向目标不在白名单」等真实失败信息。
+fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(s) = source {
+        let part = s.to_string();
+        if !part.is_empty() && !msg.contains(&part) {
+            msg.push_str(": ");
+            msg.push_str(&part);
+        }
+        source = s.source();
+    }
+    msg
 }
 
 /// 校验并归一化 SHA-256（支持 `sha256:<hex>` 与裸 hex；返回小写 64 位 hex）。
@@ -195,7 +217,8 @@ pub async fn download_update(
             } else if is_allowed_download_host(attempt.url().as_str()) {
                 attempt.follow()
             } else {
-                attempt.error("更新包重定向目标不在下载白名单中")
+                let host = attempt.url().host_str().unwrap_or("未知").to_string();
+                attempt.error(format!("更新包重定向目标不在下载白名单中: {}", host))
             }
         }))
         .build()
@@ -206,7 +229,7 @@ pub async fn download_update(
         .header(reqwest::header::ACCEPT, "application/octet-stream")
         .send()
         .await
-        .map_err(|e| AppError::Process(format!("下载请求失败: {}", e)))?;
+        .map_err(|e| AppError::Process(format!("下载请求失败: {}", format_error_chain(&e))))?;
     if !res.status().is_success() {
         *safe_lock(&cancel_state.0) = None;
         return Err(AppError::Process(format!(
@@ -561,6 +584,63 @@ mod tests {
             Ok(SignatureCheck::Signed) => panic!("测试可执行文件不应带签名"),
             Err(e) => panic!("WinVerifyTrust 调用失败: {e}"),
         }
+    }
+
+    #[test]
+    fn allows_github_release_asset_redirect_hosts() {
+        assert!(is_allowed_download_host(
+            "https://github.com/fenggeg/java-boot/releases/download/v0.26.1/a.exe"
+        ));
+        assert!(is_allowed_download_host(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?x=1"
+        ));
+        assert!(is_allowed_download_host(
+            "https://objects.githubusercontent.com/foo"
+        ));
+        assert!(is_allowed_download_host(
+            "https://github-releases.githubusercontent.com/foo"
+        ));
+        // 仅允许 HTTPS，且必须精确匹配域名（后缀/前缀伪装有风险）
+        assert!(!is_allowed_download_host(
+            "http://release-assets.githubusercontent.com/foo"
+        ));
+        assert!(!is_allowed_download_host(
+            "https://release-assets.githubusercontent.com.evil.com/foo"
+        ));
+        assert!(!is_allowed_download_host(
+            "https://evil.com/release-assets.githubusercontent.com"
+        ));
+    }
+
+    #[test]
+    fn format_error_chain_includes_sources() {
+        #[derive(Debug)]
+        struct Inner;
+        impl std::fmt::Display for Inner {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "更新包重定向目标不在下载白名单中: release-assets.githubusercontent.com")
+            }
+        }
+        impl std::error::Error for Inner {}
+
+        #[derive(Debug)]
+        struct Outer(Inner);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "error following redirect for url (https://github.com/x)")
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let err = Outer(Inner);
+        let msg = format_error_chain(&err);
+        assert!(msg.contains("error following redirect"), "{msg}");
+        assert!(msg.contains("不在下载白名单中"), "{msg}");
+        assert!(msg.contains("release-assets.githubusercontent.com"), "{msg}");
     }
 
     #[test]
