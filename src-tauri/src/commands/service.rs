@@ -67,12 +67,13 @@ pub fn update_service(
     )
 }
 
-/// 更新项目级 JDK / Maven / 环境变量配置
+/// 更新项目级 JDK / Maven / Maven 配置文件 / 环境变量配置
 #[tauri::command]
 pub fn update_project_env(
     project_id: String,
     java_home: Option<Option<String>>,
     maven_home: Option<Option<String>>,
+    maven_settings: Option<Option<String>>,
     env_vars: Option<Option<String>>,
 ) -> AppResult<()> {
     // 路径规范化：空串 = 清空（返回 Some(None) → DB 存 NULL）；
@@ -112,6 +113,7 @@ pub fn update_project_env(
         &project_id,
         normalize(java_home).as_ref().map(|o| o.as_deref()),
         normalize(maven_home).as_ref().map(|o| o.as_deref()),
+        normalize(maven_settings).as_ref().map(|o| o.as_deref()),
         env_vars.as_ref().map(|o| o.as_deref()),
     )
 }

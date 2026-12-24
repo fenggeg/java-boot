@@ -117,6 +117,7 @@ pub async fn add_project(path: String, selected_modules: Vec<ScannedModule>) -> 
             jdk_home.as_deref().map(Some),
             maven_home.as_deref().map(Some),
             None,
+            None,
         )?;
         if let Some(j) = jdk_home {
             project.java_home = Some(j);

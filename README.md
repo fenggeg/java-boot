@@ -18,7 +18,7 @@
   - `Skip`：源码未变 & classpath 缓存命中 → 直接跳到 spawn
   - `CompileCurrent`：只编当前模块（`mvn -pl <module> compile`）
   - `CompileAll`：编当前模块 + 依赖模块（`-am`）
-- **Classpath 持久化缓存**：首次通过 `mvn dependency:build-classpath` 解析后，写入 `.javaboot-cp.txt` + `.javaboot-cp.key`（pom + maven_home 内容哈希验证）
+- **Classpath 持久化缓存**：首次通过 `mvn dependency:build-classpath` 解析后，写入 `.javaboot-cp.txt` + `.javaboot-cp.key`（pom + maven_home + 自定义 Maven 配置文件内容哈希验证）
 - **冷启动合并调用**：缓存 miss 时把「编译 + 解析 classpath」合并为单次 Maven JVM（`compile dependency:build-classpath -Dmdep.outputFile=${project.build.directory}/...`），失败自动降级两段式
 - **离线优先**：所有 Maven 调用先带 `-o` 跳过远程元数据检查，仅当输出命中离线类错误特征（缺构件/元数据）才在线重试——弱网环境显著提速，且不会掩盖真实编译错误
 - **watcher 脏标记**：自动重启服务的源码监听器同步维护模块脏标记，干净时跳过全树 mtime 扫描
@@ -63,6 +63,7 @@
 - **Maven 自动探测**：系统 `MAVEN_HOME` / PATH / scoop / IDEA 捆绑 maven3 / `~/.m2/wrapper/dists` 分发包
 - **JAVA_HOME 失效回退**：项目配置或系统 `JAVA_HOME` 失效（如升级后旧目录被清理）时，多级回退（项目配置 → 系统环境变量 → 从 PATH / scoop shims 的 java 反推真实 home），预检不再因 PATH 残留 java 带病放行
 - **环境变量注入**：项目级 / 服务级 `KEY=VALUE` 环境变量，启动时注入子进程（mvn 编译 + java 运行）；优先级：服务级 > 项目级 > 系统继承，允许覆盖 Launcher 内置的 `JAVA_HOME` / `MAVEN_HOME` / `PATH` / `MAVEN_OPTS`
+- **项目级 Maven 配置文件**：项目环境配置可指定自定义 `settings.xml`，所有 Maven 调用（编译 / classpath 解析 / clean / package）统一以 `-s <path>` 传入；适用于镜像、私有仓库、本地仓库路径等未写入默认 `settings.xml` 的配置，留空则沿用 Maven 默认配置
 
 ### 应用自更新
 - 顶栏「检查更新」入口，启动 3 秒后静默检查，此后每 4 小时复查；发现新版本按钮显示小红点
@@ -71,7 +72,7 @@
 - **安全校验**：下载 URL host 必须在白名单（github.com / objects.githubusercontent.com / 自有 CDN）且 HTTPS；安装包路径必须位于 `update_dir()` 内、扩展名必须为 `.exe`；前端 `isGithubRelease` 运行时类型守卫校验响应字段
 
 ### 其他
-- 多项目并存，每个项目可单独绑定 `JAVA_HOME` / `MAVEN_HOME`（覆盖系统 PATH）
+- 多项目并存，每个项目可单独绑定 `JAVA_HOME` / `MAVEN_HOME` / 自定义 Maven `settings.xml`（覆盖系统 PATH 与默认配置）
 - 全局配置：端口刷新间隔、日志缓冲行数、编译失败是否停旧进程、dev_mode 懒加载开关、退出时是否停掉全部子进程等
 - **ErrorBoundary 自动恢复**：渲染错误时提供「尝试恢复」按钮重置组件状态（不刷新页面），最多自动恢复 2 次，超过后仅保留「重新加载」
 - **浏览器快捷键拦截**：拦截 Tauri WebView 原生刷新（Ctrl+R / F5）、查找（Ctrl+F）、缩放（Ctrl+±/0）、开发者工具（F12）、Backspace 后退

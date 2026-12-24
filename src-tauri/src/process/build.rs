@@ -57,6 +57,61 @@ struct MvnRun {
     output: String,
 }
 
+/// 把 Maven 命令与参数应用到子进程 Command。
+///
+/// `resolve_maven_cmd` 对 `.cmd` 脚本返回 `cmd /c <script> ...`。若继续用
+/// `Command::args` 逐个传参，Rust 会给每个含空格的参数单独加双引号；当脚本路径
+/// 与另一个参数（如自定义 `-s <settings.xml>`）都含空格时，cmd 的「首尾引号
+/// 剥离」规则会破坏整条命令。这里改用 `cmd /d /s /c "<完整命令行>"` 单条 raw
+/// 参数并自行加引号，保证含空格路径也能正确传给 mvn.cmd / mvnw.cmd。
+#[cfg(windows)]
+fn apply_mvn_args(cmd: &mut std::process::Command, program: &str, args: &[String]) {
+    use std::os::windows::process::CommandExt;
+
+    let is_cmd_wrapper = program.eq_ignore_ascii_case("cmd")
+        && args
+            .first()
+            .map(|a| a.eq_ignore_ascii_case("/c"))
+            .unwrap_or(false);
+    if !is_cmd_wrapper {
+        cmd.args(args);
+        return;
+    }
+    let mut line = String::new();
+    for arg in &args[1..] {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&quote_cmd_arg(arg));
+    }
+    cmd.arg("/d")
+        .arg("/s")
+        .arg("/c")
+        .raw_arg(format!("\"{}\"", line));
+}
+
+#[cfg(not(windows))]
+fn apply_mvn_args(cmd: &mut std::process::Command, _program: &str, args: &[String]) {
+    cmd.args(args);
+}
+
+/// 为 cmd.exe 命令行中的单个参数加引号（配合 `/s /c` 使用）。
+#[cfg(windows)]
+fn quote_cmd_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+    let needs_quotes = arg.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(c, '"' | '&' | '<' | '>' | '(' | ')' | '@' | '^' | '|')
+    });
+    if !needs_quotes {
+        return arg.to_string();
+    }
+    // 路径中正常不会出现双引号；若出现则按 Windows 命令行转义
+    format!("\"{}\"", arg.replace('"', "\\\""))
+}
+
 /// 阻塞式跑一次 mvn，实时把 stdout/stderr 用 [mvn] 前缀推给前端，
 /// 同时在内存累积输出供调用方做失败原因分析
 ///
@@ -81,7 +136,7 @@ fn run_mvn_once(
         return Err(cancelled_io_error());
     }
     let mut cmd = std::process::Command::new(program);
-    cmd.args(args);
+    apply_mvn_args(&mut cmd, program, args);
     cmd.current_dir(cwd);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -524,10 +579,11 @@ impl ClasspathCache {
         }
     }
 
-    /// 计算缓存 key：本模块 pom + 项目根 pom + maven_home 的哈希
+    /// 计算缓存 key：本模块 pom + 项目根 pom + maven_home + maven_settings 的哈希
     ///
-    /// 只要 pom.xml 内容变了、maven 切换了，key 就变，从而强制重新解析 classpath。
-    /// 不用文件 mtime 因为 pom 里改注释也会变 mtime 但依赖没变。
+    /// 只要 pom.xml 内容变了、maven 或自定义 settings.xml 切换/内容变化，key 就变，
+    /// 从而强制重新解析 classpath。不用文件 mtime 因为 pom 里改注释也会变 mtime
+    /// 但依赖没变。
     pub fn compute_key(working_dir: &Path, env_cfg: &EnvConfig) -> String {
         let mut hasher = DefaultHasher::new();
         if let Ok(content) = std::fs::read_to_string(working_dir.join("pom.xml")) {
@@ -540,6 +596,13 @@ impl ClasspathCache {
         }
         if let Some(mh) = &env_cfg.maven_home {
             mh.hash(&mut hasher);
+        }
+        if let Some(ms) = &env_cfg.maven_settings {
+            // 自定义 settings.xml 决定镜像/仓库/本地仓库，内容变化也可能改变解析结果
+            ms.hash(&mut hasher);
+            if let Ok(content) = std::fs::read_to_string(ms) {
+                content.hash(&mut hasher);
+            }
         }
         format!("{:x}", hasher.finish())
     }
@@ -730,4 +793,62 @@ pub fn collect_sibling_classes(root: &Path, current: &Path) -> Vec<String> {
         }
     }
     extra_cp
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{apply_mvn_args, quote_cmd_arg};
+    use std::process::Command;
+
+    #[test]
+    fn quote_cmd_arg_wraps_space_and_metachars() {
+        assert_eq!(quote_cmd_arg("compile"), "compile");
+        assert_eq!(quote_cmd_arg(""), r#""""#);
+        assert_eq!(
+            quote_cmd_arg(r"C:\my settings\settings.xml"),
+            r#""C:\my settings\settings.xml""#
+        );
+        assert_eq!(
+            quote_cmd_arg(r"-Dfoo=C:\a b\c"),
+            r#""-Dfoo=C:\a b\c""#
+        );
+        assert_eq!(quote_cmd_arg("a&b"), "\"a&b\"");
+    }
+
+    #[test]
+    fn cmd_wrapper_keeps_spaced_script_and_settings_path() {
+        let base = std::env::temp_dir().join(format!(
+            "javaboot cmd test {}",
+            std::process::id()
+        ));
+        let script_dir = base.join("mvn test");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        let script = script_dir.join("echo args.cmd");
+        std::fs::write(&script, "@echo off\r\necho ARGS:%*\r\n").unwrap();
+
+        let settings = base.join("my settings").join("settings.xml");
+        let args = vec![
+            "/c".to_string(),
+            script.to_string_lossy().to_string(),
+            "-s".to_string(),
+            settings.to_string_lossy().to_string(),
+            "compile".to_string(),
+        ];
+        let mut cmd = Command::new("cmd");
+        apply_mvn_args(&mut cmd, "cmd", &args);
+        let output = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "cmd failed: {} / {}",
+            stdout,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("-s"), "{stdout}");
+        assert!(stdout.contains("my settings"), "{stdout}");
+        assert!(stdout.contains("settings.xml"), "{stdout}");
+        assert!(stdout.contains("compile"), "{stdout}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

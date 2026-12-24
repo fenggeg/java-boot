@@ -72,17 +72,19 @@ export const updateService = (
     envVars: nullableStrArg(envVars),
   });
 
-/// 更新项目级 JDK / Maven / 环境变量配置
+/// 更新项目级 JDK / Maven / Maven 配置文件 / 环境变量配置
 export const updateProjectEnv = (
   projectId: string,
   javaHome?: string | null,
   mavenHome?: string | null,
+  mavenSettings?: string | null,
   envVars?: string | null,
 ) =>
   invoke<void>("update_project_env", {
     projectId,
     javaHome: nullableStrArg(javaHome),
     mavenHome: nullableStrArg(mavenHome),
+    mavenSettings: nullableStrArg(mavenSettings),
     envVars: nullableStrArg(envVars),
   });
 export const deleteService = (id: string) =>

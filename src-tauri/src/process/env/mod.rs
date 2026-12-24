@@ -27,6 +27,8 @@ use crate::util::NoWindow;
 pub struct EnvConfig {
     pub java_home: Option<String>,
     pub maven_home: Option<String>,
+    /// 项目级自定义 Maven 配置文件（settings.xml），通过 `mvn -s <path>` 传入
+    pub maven_settings: Option<String>,
     /// 项目根路径（用于多模块 install）
     pub project_root: Option<String>,
     /// 自定义环境变量（项目级 + 服务级合并，服务级覆盖项目级同名 key）
@@ -39,6 +41,7 @@ pub fn resolve_env_config(service: &Service) -> AppResult<EnvConfig> {
     let mut cfg = EnvConfig {
         java_home: None,
         maven_home: None,
+        maven_settings: None,
         project_root: None,
         env_vars: Vec::new(),
     };
@@ -46,6 +49,7 @@ pub fn resolve_env_config(service: &Service) -> AppResult<EnvConfig> {
         if let Ok(project) = db::get_project(pid) {
             cfg.java_home = project.java_home.and_then(non_empty);
             cfg.maven_home = project.maven_home.and_then(non_empty);
+            cfg.maven_settings = project.maven_settings.and_then(non_empty);
             cfg.project_root = Some(project.root_path);
             // 项目级环境变量
             cfg.env_vars = parse_env_vars(&project.env_vars);
@@ -97,20 +101,33 @@ fn non_empty(s: String) -> Option<String> {
 }
 
 /// 解析 Maven 命令：项目 maven_home > 项目 mvnw.cmd > mvnw.bat > mvnw > 系统 mvn
+///
+/// 项目配置了自定义 settings.xml（`cfg.maven_settings`）时，所有分支都会追加
+/// `-s <path>`，让编译 / classpath / clean / package 共用同一份配置。
 pub fn resolve_maven_cmd(working_dir: &Path, cfg: &EnvConfig) -> (String, Vec<String>) {
+    let settings_args = || -> Vec<String> {
+        match cfg
+            .maven_settings
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => vec!["-s".to_string(), p.to_string()],
+            None => Vec::new(),
+        }
+    };
     if let Some(mh) = &cfg.maven_home {
         let mvn_cmd = PathBuf::from(mh).join("bin").join("mvn.cmd");
         if crate::util::path_exists_follow_junction(&mvn_cmd) {
             let real = crate::util::canonicalize_clean(&mvn_cmd).unwrap_or_else(|| mvn_cmd);
-            return (
-                "cmd".to_string(),
-                vec!["/c".to_string(), real.to_string_lossy().to_string()],
-            );
+            let mut args = vec!["/c".to_string(), real.to_string_lossy().to_string()];
+            args.extend(settings_args());
+            return ("cmd".to_string(), args);
         }
         let mvn_bin = PathBuf::from(mh).join("bin").join("mvn");
         if crate::util::path_exists_follow_junction(&mvn_bin) {
             let real = crate::util::canonicalize_clean(&mvn_bin).unwrap_or_else(|| mvn_bin);
-            return (real.to_string_lossy().to_string(), vec![]);
+            return (real.to_string_lossy().to_string(), settings_args());
         }
         log::warn!("项目配置的 maven_home 无效: {}", mh);
     }
@@ -118,19 +135,17 @@ pub fn resolve_maven_cmd(working_dir: &Path, cfg: &EnvConfig) -> (String, Vec<St
     let mvnw_bat = working_dir.join("mvnw.bat");
     let mvnw = working_dir.join("mvnw");
     if mvnw_cmd.exists() {
-        (
-            "cmd".to_string(),
-            vec!["/c".to_string(), mvnw_cmd.to_string_lossy().to_string()],
-        )
+        let mut args = vec!["/c".to_string(), mvnw_cmd.to_string_lossy().to_string()];
+        args.extend(settings_args());
+        ("cmd".to_string(), args)
     } else if mvnw_bat.exists() {
-        (
-            "cmd".to_string(),
-            vec!["/c".to_string(), mvnw_bat.to_string_lossy().to_string()],
-        )
+        let mut args = vec!["/c".to_string(), mvnw_bat.to_string_lossy().to_string()];
+        args.extend(settings_args());
+        ("cmd".to_string(), args)
     } else if mvnw.exists() {
-        (mvnw.to_string_lossy().to_string(), vec![])
+        (mvnw.to_string_lossy().to_string(), settings_args())
     } else {
-        ("mvn".to_string(), vec![])
+        ("mvn".to_string(), settings_args())
     }
 }
 
@@ -352,6 +367,22 @@ pub fn preflight_check(
         return Err(crate::error::AppError::Process(
             "未找到可用的 JDK。\n项目配置的 JDK 与系统 JAVA_HOME 均无效（缺少 bin\\java.exe），且无法从 PATH 中的 java 反推。\n请在项目设置里指定正确的 JDK 路径，或修复系统 JAVA_HOME。".to_string(),
         ));
+    }
+
+    // 1.5 自定义 Maven settings.xml 校验：不存在时直接明确报错，
+    // 避免 mvn 启动后才抛出晦涩的「Error reading settings.xml」并触发离线重试
+    if let Some(ms) = cfg
+        .maven_settings
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !Path::new(ms).is_file() {
+            return Err(crate::error::AppError::Process(format!(
+                "项目配置的 Maven 配置文件不存在或不是文件: {}\n请在项目设置里重新选择 settings.xml，或留空使用 Maven 默认配置。",
+                ms
+            )));
+        }
     }
 
     // 2. mvn 可执行性检查
@@ -630,3 +661,70 @@ pub fn merge_registry_path() {
 
 #[cfg(not(windows))]
 pub fn merge_registry_path() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_project_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "javaboot-env-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn base_cfg() -> EnvConfig {
+        EnvConfig {
+            java_home: None,
+            maven_home: None,
+            maven_settings: None,
+            project_root: None,
+            env_vars: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_maven_cmd_appends_settings_after_mvnw_script() {
+        let dir = temp_project_dir("settings-mvnw");
+        std::fs::write(dir.join("mvnw.cmd"), "@echo off\r\n").unwrap();
+        let mut cfg = base_cfg();
+        cfg.maven_settings = Some(r"C:\my config\settings.xml".to_string());
+        let (program, args) = resolve_maven_cmd(&dir, &cfg);
+        assert_eq!(program, "cmd");
+        assert!(args[1].ends_with("mvnw.cmd"), "script = {}", args[1]);
+        assert_eq!(
+            &args[2..],
+            &[
+                "-s".to_string(),
+                r"C:\my config\settings.xml".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_maven_cmd_without_settings_keeps_original_args() {
+        let dir = temp_project_dir("no-settings");
+        std::fs::write(dir.join("mvnw.cmd"), "@echo off\r\n").unwrap();
+        let (program, args) = resolve_maven_cmd(&dir, &base_cfg());
+        assert_eq!(program, "cmd");
+        assert_eq!(args.len(), 2);
+        assert!(args[1].ends_with("mvnw.cmd"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_maven_cmd_uses_settings_for_plain_mvn() {
+        let dir = temp_project_dir("settings-mvn");
+        let mut cfg = base_cfg();
+        cfg.maven_settings = Some("C:/settings/custom.xml".to_string());
+        let (program, args) = resolve_maven_cmd(&dir, &cfg);
+        assert_eq!(program, "mvn");
+        assert_eq!(args, vec!["-s", "C:/settings/custom.xml"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -6,6 +6,8 @@ export interface Project {
   root_path: string;
   java_home: string | null;
   maven_home: string | null;
+  /** 项目级自定义 Maven 配置文件（settings.xml），通过 `mvn -s` 传入；null 用 Maven 默认配置 */
+  maven_settings: string | null;
   /** 项目级环境变量 JSON：`[{"key":"FOO","value":"bar"}]`，注入到该项目下所有服务子进程 */
   env_vars: string | null;
   created_at: string;

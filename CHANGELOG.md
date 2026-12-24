@@ -7,6 +7,14 @@
 
 ## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.25.0...HEAD)
 
+### 新增
+
+- **项目级 Maven 自定义配置文件**：项目环境配置新增「Maven 配置文件（settings.xml）」选择，所有 Maven 调用（编译 / classpath 解析 / clean / package）统一追加 `-s <path>`，支持镜像、私有仓库、本地仓库路径等未写入默认 `settings.xml` 的自定义配置；配置文件不存在时预检直接报错，路径或内容变化自动失效 classpath 缓存；配置导入/导出同步保留该字段
+
+### 修复
+
+- **`cmd /c` 参数引用**：`mvn.cmd` / `mvnw.cmd` 改为 `cmd /d /s /c` 单条 raw 命令行并统一加引号，修复脚本路径与其他含空格参数（如自定义 `settings.xml` 路径）同时存在时 cmd 剥离首尾引号导致 Maven 无法启动的问题
+
 ## [0.25.0] - 2026-12-22
 
 ### 修复

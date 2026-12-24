@@ -145,6 +145,7 @@ pub async fn import_config(path: String, mode: String, app: AppHandle) -> AppRes
                 root_path: p.root_path.clone(),
                 java_home: p.java_home.clone(),
                 maven_home: p.maven_home.clone(),
+                maven_settings: p.maven_settings.clone(),
                 env_vars: p.env_vars.clone(),
             })
             .collect();

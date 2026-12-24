@@ -1,6 +1,6 @@
 import {useEffect, useState} from "react";
 import {App, AutoComplete, Divider, Form, Input, Modal, Typography} from "antd";
-import {FolderOpen} from "./Icons";
+import {File, FolderOpen} from "./Icons";
 import {open} from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
 import type {JdkInfo, MavenInfo, Project} from "../types";
@@ -33,6 +33,7 @@ export default function ProjectConfigModal({
       form.setFieldsValue({
         java_home: project.java_home ?? "",
         maven_home: project.maven_home ?? "",
+        maven_settings: project.maven_settings ?? "",
       });
       setEnvVars(parseEnvVars(project.env_vars));
       api.detectJdks().then(setJdks).catch(() => setJdks([]));
@@ -68,6 +69,18 @@ export default function ProjectConfigModal({
     }
   };
 
+  const handlePickMavenSettings = async () => {
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title: "选择 Maven 配置文件（settings.xml）",
+      filters: [{ name: "Maven 配置", extensions: ["xml"] }],
+    });
+    if (selected && typeof selected === "string") {
+      form.setFieldValue("maven_settings", selected);
+    }
+  };
+
   const handleSave = async () => {
     if (!project) return;
     try {
@@ -77,6 +90,7 @@ export default function ProjectConfigModal({
         project.id,
         values.java_home?.trim() || null,
         values.maven_home?.trim() || null,
+        values.maven_settings?.trim() || null,
         serializeEnvVars(envVars),
       );
       message.success("项目配置已保存");
@@ -125,7 +139,7 @@ export default function ProjectConfigModal({
       maskClosable={false}
     >
       <Text type="secondary" style={{ display: "block", marginBottom: 16, fontSize: 12 }}>
-        JDK 和 Maven 路径为项目级配置，对该项目下所有服务生效。
+        JDK、Maven 路径与 Maven 配置文件为项目级配置，对该项目下所有服务生效。
       </Text>
       <Form form={form} layout="vertical">
         <Form.Item
@@ -194,6 +208,28 @@ export default function ProjectConfigModal({
               }
             />
           </AutoComplete>
+        </Form.Item>
+
+        <Form.Item
+          label="Maven 配置文件"
+          name="maven_settings"
+          tooltip="项目级自定义 settings.xml，通过 mvn -s 传入，对编译 / classpath 解析 / clean / 打包全部生效；留空则使用 Maven 默认配置"
+          extra={
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              用于镜像、私有仓库、本地仓库路径等未写入默认 settings.xml 的自定义配置
+            </Text>
+          }
+        >
+          <Input
+            allowClear
+            placeholder="留空使用默认 settings.xml（~/.m2 或 Maven conf）"
+            suffix={
+              <File
+                onClick={handlePickMavenSettings}
+                style={{ cursor: "pointer", color: "var(--blue)" }}
+              />
+            }
+          />
         </Form.Item>
 
         <Divider style={{ marginTop: 16, marginBottom: 12 }}>环境变量</Divider>

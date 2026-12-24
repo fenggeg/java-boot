@@ -101,9 +101,16 @@ fn migrate_v6(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// v7：项目级自定义 Maven 配置文件（settings.xml）路径，通过 `mvn -s` 传入。
+/// NULL 表示使用 Maven 默认 settings.xml。
+fn migrate_v7(conn: &Connection) -> rusqlite::Result<()> {
+    add_column(conn, "projects", "maven_settings", "TEXT")?;
+    Ok(())
+}
+
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     // 当前迁移版本号：每次新增迁移时递增此值并添加对应的 migrate_vN 函数
-    const CURRENT_VERSION: u32 = 6;
+    const CURRENT_VERSION: u32 = 7;
 
     // 读取已执行的迁移版本
     let user_version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
@@ -130,6 +137,9 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     if user_version < 6 {
         migrate_v6(conn)?;
     }
+    if user_version < 7 {
+        migrate_v7(conn)?;
+    }
 
     // 更新版本号
     conn.execute_batch(&format!("PRAGMA user_version = {}", CURRENT_VERSION))?;
@@ -150,4 +160,67 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_migrations_creates_maven_settings_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = 'maven_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+    }
+
+    #[test]
+    fn migrate_v6_to_v7_preserves_existing_projects() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL,
+                git_available INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                java_home TEXT,
+                maven_home TEXT,
+                env_vars TEXT
+            );
+            CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            PRAGMA user_version = 6;
+            INSERT INTO projects (id, name, root_path, created_at)
+                VALUES ('p1', 'demo', 'D:\demo', '2026-01-01');
+            "#,
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let (name, is_null): (String, i64) = conn
+            .query_row(
+                "SELECT name, maven_settings IS NULL FROM projects WHERE id = 'p1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "demo");
+        assert_eq!(is_null, 1);
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+    }
 }

@@ -112,7 +112,7 @@ where
 
 // ============================ Project CRUD ============================
 
-const PROJECT_COLS: &str = "id, name, root_path, java_home, maven_home, env_vars, created_at";
+const PROJECT_COLS: &str = "id, name, root_path, java_home, maven_home, maven_settings, env_vars, created_at";
 
 macro_rules! row_to_project {
     ($row:expr) => {
@@ -122,8 +122,9 @@ macro_rules! row_to_project {
             root_path: $row.get(2)?,
             java_home: $row.get(3)?,
             maven_home: $row.get(4)?,
-            env_vars: $row.get(5)?,
-            created_at: $row.get(6)?,
+            maven_settings: $row.get(5)?,
+            env_vars: $row.get(6)?,
+            created_at: $row.get(7)?,
         }
     };
 }
@@ -157,15 +158,17 @@ pub fn insert_project(name: &str, root_path: &str) -> AppResult<Project> {
         root_path: root_path.to_string(),
         java_home: None,
         maven_home: None,
+        maven_settings: None,
         env_vars: None,
         created_at: Utc::now().to_rfc3339(),
     };
     with_conn(|conn| {
         conn.execute(
-            "INSERT INTO projects (id, name, root_path, java_home, maven_home, env_vars, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO projects (id, name, root_path, java_home, maven_home, maven_settings, env_vars, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 project.id, project.name, project.root_path,
-                project.java_home, project.maven_home, project.env_vars, project.created_at
+                project.java_home, project.maven_home, project.maven_settings,
+                project.env_vars, project.created_at
             ],
         )?;
         Ok(())
@@ -392,11 +395,12 @@ pub fn set_service_main_class(id: &str, main_class: &str) -> AppResult<()> {
     })
 }
 
-/// 更新项目级 JDK / Maven / 环境变量配置
+/// 更新项目级 JDK / Maven / Maven 配置文件 / 环境变量配置
 pub fn update_project_env(
     id: &str,
     java_home: Option<Option<&str>>,
     maven_home: Option<Option<&str>>,
+    maven_settings: Option<Option<&str>>,
     env_vars: Option<Option<&str>>,
 ) -> AppResult<()> {
     with_conn(|conn| {
@@ -413,6 +417,14 @@ pub fn update_project_env(
             let cleaned = mh.filter(|s| !s.trim().is_empty());
             tx.execute(
                 "UPDATE projects SET maven_home = ?1 WHERE id = ?2",
+                rusqlite::params![cleaned, id],
+            )?;
+        }
+        if let Some(ms) = maven_settings {
+            // 空串 = 清空（存 NULL），恢复使用 Maven 默认 settings.xml
+            let cleaned = ms.filter(|s| !s.trim().is_empty());
+            tx.execute(
+                "UPDATE projects SET maven_settings = ?1 WHERE id = ?2",
                 rusqlite::params![cleaned, id],
             )?;
         }
@@ -522,6 +534,7 @@ pub struct ImportProject {
     pub root_path: String,
     pub java_home: Option<String>,
     pub maven_home: Option<String>,
+    pub maven_settings: Option<String>,
     pub env_vars: Option<String>,
 }
 
@@ -589,7 +602,7 @@ pub fn import_config_tx(
         for p in projects {
             let existing = tx
                 .query_row(
-                    "SELECT id, java_home, maven_home, env_vars FROM projects WHERE root_path = ?1",
+                    "SELECT id, java_home, maven_home, maven_settings, env_vars FROM projects WHERE root_path = ?1",
                     rusqlite::params![p.root_path],
                     |r| {
                         Ok((
@@ -597,12 +610,13 @@ pub fn import_config_tx(
                             r.get::<_, Option<String>>(1)?,
                             r.get::<_, Option<String>>(2)?,
                             r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
                         ))
                     },
                 )
                 .optional()?;
             let local_id = match existing {
-                Some((id, local_jh, local_mh, local_env_raw)) => {
+                Some((id, local_jh, local_mh, local_ms, local_env_raw)) => {
                     let local_plain = decrypt_env_raw(local_env_raw);
                     let merged_env = crate::secret::merge_env_vars_json(
                         p.env_vars.as_deref(),
@@ -616,9 +630,12 @@ pub fn import_config_tx(
                     let mh = local_mh
                         .filter(|s| !s.trim().is_empty())
                         .or_else(|| p.maven_home.clone().filter(|s| !s.trim().is_empty()));
+                    let ms = local_ms
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| p.maven_settings.clone().filter(|s| !s.trim().is_empty()));
                     tx.execute(
-                        "UPDATE projects SET java_home = ?1, maven_home = ?2, env_vars = ?3 WHERE id = ?4",
-                        rusqlite::params![jh, mh, stored_env, id],
+                        "UPDATE projects SET java_home = ?1, maven_home = ?2, maven_settings = ?3, env_vars = ?4 WHERE id = ?5",
+                        rusqlite::params![jh, mh, ms, stored_env, id],
                     )?;
                     id
                 }
@@ -628,13 +645,14 @@ pub fn import_config_tx(
                         crate::secret::merge_env_vars_json(p.env_vars.as_deref(), None);
                     let stored_env = merged_env.map(|s| encrypt_env_vars_for_store(&s));
                     tx.execute(
-                        "INSERT INTO projects (id, name, root_path, java_home, maven_home, env_vars, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                        "INSERT INTO projects (id, name, root_path, java_home, maven_home, maven_settings, env_vars, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                         rusqlite::params![
                             id,
                             p.name,
                             p.root_path,
                             p.java_home,
                             p.maven_home,
+                            p.maven_settings,
                             stored_env,
                             Utc::now().to_rfc3339()
                         ],

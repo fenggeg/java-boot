@@ -10,6 +10,9 @@ pub struct Project {
     pub java_home: Option<String>,
     /// 项目级 Maven 路径（MAVEN_HOME），None 则用 mvnw 或系统 PATH
     pub maven_home: Option<String>,
+    /// 项目级自定义 Maven 配置文件（settings.xml），通过 `mvn -s <path>` 传入，
+    /// None 则使用 Maven 默认配置（~/.m2/settings.xml + Maven conf/settings.xml）
+    pub maven_settings: Option<String>,
     /// 项目级自定义环境变量 JSON：`[{"key":"FOO","value":"bar"}]`
     /// 启动时注入到该项目下所有服务的子进程（mvn 编译 + java 运行）
     pub env_vars: Option<String>,
