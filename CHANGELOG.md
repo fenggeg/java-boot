@@ -5,7 +5,21 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.26.1...HEAD)
+## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.27.0...HEAD)
+
+## [0.27.0] - 2026-12-29
+
+### 变更
+
+- **界面扁平化重构**：全面迁移至「实色表面 + 1px 发丝线 + 单一蓝强调」的工程极简风格——危险按钮去除彩色投影与上浮/缩放动效改实底红，顶栏状态点去除光晕，Segmented/Switch 扁平化（开启态统一强调蓝），Modal 标题降为 15px、关闭按钮改方形，日志暂停提示条改语义橙 token；入场动效统一 120ms 纯渐入并支持 `prefers-reduced-motion`
+- **颜色 token 单一源**：hover/focus/滚动条/搜索高亮全部收敛为 CSS 变量；`*-glow` 更名 `*-soft`，删除 `--lime/--amber/--violet/--surface-blur/--ease-spring` 等 legacy 别名与 `dark-overrides.css`，暗色模式完全由同源 token 驱动；服务状态点（STATUS_META）改 CSS 变量随主题切换
+- **尺寸与间距一致性治理**：图标按钮统一 28/24px 两档（与 antd 控件等高对齐），状态点统一 6px，字号收敛 11/12/13/15 字阶，间距走偶数刻度，Modal 头脚对称 16/24，Divider 统一 16/12，圆角全走 token，选中/拖拽指示器统一 2px，过渡时长统一 0.12s
+
+### 修复
+
+- **暗色模式文字不可读**：JVM 诊断与依赖拓扑弹窗引用未定义 token `--bg-2`/`--text-1` 永远走浅色 fallback，现已接入真实 token
+- **日志搜索高亮亮色缺失**：`.log-highlight` 亮色下无样式（浏览器默认黄底），现双主题统一蓝色淡底
+- **暗色 hover/focus 失效**：Tab、Modal 关闭、Tree 等 hover 及输入框 focus 白底为硬编码浅色值，暗色下不可见或刺眼，现已 token 化
 
 ## [0.26.1] - 2026-12-24
 
