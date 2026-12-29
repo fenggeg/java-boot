@@ -2,10 +2,10 @@ import {useCallback, useEffect, useMemo, useState} from "react";
 import type {UnlistenFn} from "@tauri-apps/api/event";
 import {getCurrentWindow} from "@tauri-apps/api/window";
 import {App, Badge, Button, Popconfirm, Tooltip} from "antd";
-import {Copy, Minus, Moon, Network, Settings, Square, Stop, Sun, Update, Warning, X} from "./Icons";
+import {Copy, Logo, Minus, Moon, Network, Settings, Square, Stop, Sun, Update, Warning, X} from "./Icons";
 import {useStore} from "../store";
 import * as api from "../api";
-import {STATUS_META} from "../types";
+import {STATUS_META, isBusyStatus} from "../types";
 import {useThemeStore} from "../theme";
 import {checkForUpdate} from "../update";
 import UpdateModal from "./UpdateModal";
@@ -19,6 +19,7 @@ export default function TopBar({ onOpenSettings }: Props) {
   const services = useStore((s) => s.services);
   const runtimes = useStore((s) => s.runtimes);
   const refreshServices = useStore((s) => s.refreshServices);
+  const selectService = useStore((s) => s.selectService);
   const { message } = App.useApp();
   const themeMode = useThemeStore((s) => s.mode);
   const toggleTheme = useThemeStore((s) => s.toggle);
@@ -77,15 +78,21 @@ export default function TopBar({ onOpenSettings }: Props) {
   }, [appWindow]);
 
   const total = services.length;
-  const { running, errorCount } = useMemo(() => {
+  const { running, errorCount, busyCount, firstErrorId } = useMemo(() => {
     let r = 0;
     let e = 0;
+    let b = 0;
+    let firstErr: string | null = null;
     for (const s of services) {
       const st = runtimes[s.id]?.status;
       if (st === "running") r++;
-      else if (st === "error") e++;
+      else if (st === "error") {
+        e++;
+        if (!firstErr) firstErr = s.id;
+      }
+      if (st && isBusyStatus(st)) b++;
     }
-    return { running: r, errorCount: e };
+    return { running: r, errorCount: e, busyCount: b, firstErrorId: firstErr };
   }, [services, runtimes]);
 
   // ---- P3：daemon 常驻守护监控（连接状态 + 托管进程实时指标） ----
@@ -116,10 +123,14 @@ export default function TopBar({ onOpenSettings }: Props) {
 
   return (
     <div className="topbar" data-tauri-drag-region>
+      <div className="topbar-brand" data-tauri-drag-region>
+        <Logo size={22} />
+        <span className="topbar-brand-name">JavaBoot</span>
+      </div>
       <div className="topbar-stats" data-tauri-drag-region>
         <span className="stat-item">
           <span
-            className="stat-dot"
+            className={`stat-dot ${running > 0 ? "live" : ""}`}
             style={{ background: STATUS_META.running.dot, color: STATUS_META.running.dot }}
           />
           <span className="stat-label">运行</span>
@@ -127,14 +138,27 @@ export default function TopBar({ onOpenSettings }: Props) {
           <span className="stat-label">/ {total}</span>
         </span>
         {errorCount > 0 && (
-          <span className="stat-item">
+          <Tooltip title="点击定位第一个异常服务">
             <span
-              className="stat-dot"
-              style={{ background: STATUS_META.error.dot, color: STATUS_META.error.dot }}
-            />
-            <span className="stat-label">异常</span>
-            <span className="stat-val" style={{ color: "var(--red)" }}>{errorCount}</span>
-          </span>
+              className="stat-item clickable"
+              role="button"
+              tabIndex={0}
+              onClick={() => firstErrorId && selectService(firstErrorId)}
+              onKeyDown={(e) => {
+                if ((e.key === "Enter" || e.key === " ") && firstErrorId) {
+                  e.preventDefault();
+                  selectService(firstErrorId);
+                }
+              }}
+            >
+              <span
+                className="stat-dot live"
+                style={{ background: STATUS_META.error.dot, color: STATUS_META.error.dot }}
+              />
+              <span className="stat-label">异常</span>
+              <span className="stat-val" style={{ color: "var(--red)" }}>{errorCount}</span>
+            </span>
+          </Tooltip>
         )}
 
         {/* P3：daemon 常驻守护监控 */}
@@ -164,23 +188,23 @@ export default function TopBar({ onOpenSettings }: Props) {
       </div>
 
       <div className="topbar-actions">
-        {running > 0 && (
-          <Popconfirm
-            title="停止所有运行中的服务？"
-            description={`将强制结束 ${running} 个运行中的服务`}
-            icon={<Warning size={14} style={{ color: "var(--red)" }} />}
-            onConfirm={handleStopAll}
-            okText="停止全部"
-            cancelText="取消"
-            okButtonProps={{ danger: true, size: "small" }}
-            cancelButtonProps={{ size: "small" }}
-            placement="bottomRight"
-          >
-            <Button danger icon={<Stop size={14} />}>
-              停止全部
-            </Button>
-          </Popconfirm>
-        )}
+        {/* 常驻停止全部：启动/编译中的服务也算活跃，避免按钮忽隐忽现造成布局抖动 */}
+        <Popconfirm
+          title="停止所有活跃服务？"
+          description={`将强制结束 ${busyCount} 个运行/启动中的服务`}
+          icon={<Warning size={14} style={{ color: "var(--red)" }} />}
+          onConfirm={handleStopAll}
+          okText="停止全部"
+          cancelText="取消"
+          okButtonProps={{ danger: true, size: "small" }}
+          cancelButtonProps={{ size: "small" }}
+          placement="bottomRight"
+          disabled={busyCount === 0}
+        >
+          <Button danger icon={<Stop size={14} />} disabled={busyCount === 0}>
+            停止全部
+          </Button>
+        </Popconfirm>
 
         <Tooltip title={themeMode === "light" ? "切换到暗色模式" : "切换到亮色模式"}>
           <button

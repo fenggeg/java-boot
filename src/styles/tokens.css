@@ -1,49 +1,70 @@
 /*
- * JavaBoot Launcher — Vercel / Stripe engineering-minimal aesthetic
- * Solid surfaces · 1px borders · neutral grays · single blue accent
- * Compact radii · minimal shadow · no vibrancy, no glow decoration
+ * JavaBoot Launcher — Nebula Console（星云控制台）
+ * 多彩状态色 · 极光渐变强调 · 柔和光晕 · 弹性微动效
+ * 深色为旗舰主题，浅色同源映射；所有组件颜色必须走本文件 token。
  */
 
 :root {
-  /* —— Canvas —— */
-  --bg: #fafafa;
+  /* —— Canvas（浅色）—— */
+  --bg: #f3f5fc;
   --bg-elevated: #ffffff;
   --surface: #ffffff;
-  --surface-2: #f5f5f5;
-  --surface-3: #ebebeb;
-  --surface-hi: #d4d4d4;
+  --surface-2: #eef1f9;
+  --surface-3: #e3e8f5;
+  --surface-hi: #cdd6ea;
 
-  /* —— Borders (solid hairlines) —— */
-  --border: #e5e5e5;
-  --border-2: #d4d4d4;
-  --border-3: #a3a3a3;
+  /* —— Borders —— */
+  --border: #e2e7f3;
+  --border-2: #ccd5e8;
+  --border-3: #aab6d4;
 
   /* —— Text —— */
-  --text: #0a0a0a;
-  --text-2: #525252;
-  --text-3: #737373;
-  --text-4: #a3a3a3;
+  --text: #171d33;
+  --text-2: #454f75;
+  --text-3: #67719b;
+  --text-4: #98a1c2;
 
-  /* —— Accent (single brand blue) —— */
-  --blue: #0070f3;
-  --blue-hover: #0060d1;
-  --blue-pressed: #0050b3;
-  --blue-soft: rgba(0, 112, 243, 0.12);
+  /* —— Accent（品牌蓝 + 极光渐变）—— */
+  --blue: #4f6ef7;
+  --blue-hover: #3d5ce5;
+  --blue-pressed: #3450cf;
+  --blue-soft: rgba(79, 110, 247, 0.12);
+  --aurora-1: #6366f1;
+  --aurora-2: #9333ea;
+  --aurora-3: #0891b2;
+  --grad-brand: linear-gradient(135deg, #6366f1 0%, #9333ea 55%, #0891b2 100%);
+  --grad-brand-hover: linear-gradient(135deg, #7577f5 0%, #a855f7 55%, #06b6d4 100%);
+  --grad-brand-soft: linear-gradient(
+    135deg,
+    rgba(99, 102, 241, 0.12),
+    rgba(147, 51, 234, 0.1) 55%,
+    rgba(8, 145, 178, 0.12)
+  );
 
-  /* —— Status (semantic only; *-soft = 淡色状态底，非光晕) —— */
-  --green: #16a34a;
-  --green-soft: rgba(22, 163, 74, 0.12);
+  /* —— Status（语义色，*-soft 为淡色底）—— */
+  --green: #059669;
+  --green-soft: rgba(5, 150, 105, 0.12);
   --orange: #d97706;
   --orange-soft: rgba(217, 119, 6, 0.12);
-  --red: #dc2626;
-  --red-hover: #b91c1c;
-  --red-pressed: #991b1b;
-  --red-soft: rgba(220, 38, 38, 0.12);
-  --purple: #7c3aed;
-  --purple-soft: rgba(124, 58, 237, 0.12);
+  --red: #e11d48;
+  --red-hover: #be123c;
+  --red-pressed: #9f1239;
+  --red-soft: rgba(225, 29, 72, 0.1);
+  --purple: #9333ea;
+  --purple-soft: rgba(147, 51, 234, 0.12);
   --cyan: #0891b2;
   --cyan-soft: rgba(8, 145, 178, 0.12);
   --teal: #0d9488;
+  --pink: #db2777;
+  --pink-soft: rgba(219, 39, 119, 0.12);
+
+  /* —— 项目分组彩色标识（6 色循环）—— */
+  --hue-1: #6366f1;
+  --hue-2: #0891b2;
+  --hue-3: #db2777;
+  --hue-4: #d97706;
+  --hue-5: #059669;
+  --hue-6: #9333ea;
 
   /* —— Type —— */
   --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei",
@@ -53,78 +74,111 @@
   --font-code: "JetBrains Mono", "SF Mono", ui-monospace, "Cascadia Code",
     Consolas, monospace;
 
-  /* —— Radii (compact) —— */
-  --r-sm: 4px;
-  --r-md: 6px;
-  --r-lg: 8px;
-  --r-xl: 8px;
+  /* —— Radii（圆润但克制）—— */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 14px;
   --r-pill: 9999px;
 
-  /* —— Shadows (minimal) —— */
-  --shadow-xs: none;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.08);
-  --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.12);
-  --shadow-focus: 0 0 0 3px var(--blue-soft);
+  /* —— Shadows & Glow —— */
+  --shadow-xs: 0 1px 2px rgba(23, 29, 51, 0.05);
+  --shadow-sm: 0 2px 8px rgba(23, 29, 51, 0.06);
+  --shadow-md: 0 8px 24px rgba(23, 29, 51, 0.1);
+  --shadow-lg: 0 16px 48px rgba(23, 29, 51, 0.16);
+  --shadow-focus: 0 0 0 3px rgba(79, 110, 247, 0.18);
+  --glow-blue: 0 0 8px rgba(79, 110, 247, 0.35);
+  --glow-green: 0 0 8px rgba(5, 150, 105, 0.35);
+  --glow-orange: 0 0 8px rgba(217, 119, 6, 0.35);
+  --glow-red: 0 0 8px rgba(225, 29, 72, 0.35);
 
   /* —— Scrollbars —— */
-  --scrollbar: rgba(0, 0, 0, 0.18);
-  --scrollbar-hover: rgba(0, 0, 0, 0.3);
+  --scrollbar: rgba(23, 29, 51, 0.2);
+  --scrollbar-hover: rgba(23, 29, 51, 0.32);
 
   /* —— Log search highlight —— */
-  --highlight: rgba(0, 112, 243, 0.15);
+  --highlight: rgba(79, 110, 247, 0.16);
 
   /* —— Motion —— */
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 140ms;
+  --dur: 200ms;
 }
 
-/* —— Dark —— */
+/* —— Dark（旗舰主题）—— */
 [data-theme="dark"] {
-  --bg: #0a0a0a;
-  --bg-elevated: #111111;
-  --surface: #111111;
-  --surface-2: #1a1a1a;
-  --surface-3: #262626;
-  --surface-hi: #404040;
+  --bg: #0a0d16;
+  --bg-elevated: #0f1322;
+  --surface: #131829;
+  --surface-2: #1b2138;
+  --surface-3: #242c4a;
+  --surface-hi: #323c63;
 
-  --border: #262626;
-  --border-2: #404040;
-  --border-3: #525252;
+  --border: #232b47;
+  --border-2: #323c63;
+  --border-3: #465182;
 
-  --text: #ededed;
-  --text-2: #a1a1a1;
-  --text-3: #737373;
-  --text-4: #525252;
+  --text: #e9edfa;
+  --text-2: #a3adcf;
+  --text-3: #707ba3;
+  --text-4: #4d5678;
 
-  --blue: #3291ff;
-  --blue-hover: #5aa3ff;
-  --blue-pressed: #1a7ae6;
-  --blue-soft: rgba(50, 145, 255, 0.18);
+  --blue: #5b8cff;
+  --blue-hover: #7aa2ff;
+  --blue-pressed: #4a76e0;
+  --blue-soft: rgba(91, 140, 255, 0.16);
+  --aurora-1: #6366f1;
+  --aurora-2: #a855f7;
+  --aurora-3: #06b6d4;
+  --grad-brand: linear-gradient(135deg, #6366f1 0%, #a855f7 55%, #06b6d4 100%);
+  --grad-brand-hover: linear-gradient(135deg, #7577f5 0%, #b76ef9 55%, #22d3ee 100%);
+  --grad-brand-soft: linear-gradient(
+    135deg,
+    rgba(99, 102, 241, 0.18),
+    rgba(168, 85, 247, 0.14) 55%,
+    rgba(6, 182, 212, 0.16)
+  );
 
-  --green: #22c55e;
-  --green-soft: rgba(34, 197, 94, 0.15);
-  --orange: #f59e0b;
-  --orange-soft: rgba(245, 158, 11, 0.15);
-  --red: #ef4444;
-  --red-hover: #f87171;
-  --red-pressed: #dc2626;
-  --red-soft: rgba(239, 68, 68, 0.15);
-  --purple: #a78bfa;
-  --purple-soft: rgba(167, 139, 250, 0.15);
+  --green: #34d399;
+  --green-soft: rgba(52, 211, 153, 0.14);
+  --orange: #fbbf24;
+  --orange-soft: rgba(251, 191, 36, 0.14);
+  --red: #fb7185;
+  --red-hover: #fda4af;
+  --red-pressed: #f43f5e;
+  --red-soft: rgba(251, 113, 133, 0.14);
+  --purple: #c084fc;
+  --purple-soft: rgba(192, 132, 252, 0.14);
   --cyan: #22d3ee;
-  --cyan-soft: rgba(34, 211, 238, 0.15);
+  --cyan-soft: rgba(34, 211, 238, 0.14);
   --teal: #2dd4bf;
+  --pink: #f472b6;
+  --pink-soft: rgba(244, 114, 182, 0.14);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.5);
+  --hue-1: #818cf8;
+  --hue-2: #22d3ee;
+  --hue-3: #f472b6;
+  --hue-4: #fbbf24;
+  --hue-5: #34d399;
+  --hue-6: #c084fc;
 
-  --scrollbar: #3a3a3a;
-  --scrollbar-hover: #525252;
+  --shadow-xs: 0 1px 2px rgba(3, 6, 18, 0.4);
+  --shadow-sm: 0 2px 8px rgba(3, 6, 18, 0.4);
+  --shadow-md: 0 8px 24px rgba(3, 6, 18, 0.5);
+  --shadow-lg: 0 16px 48px rgba(3, 6, 18, 0.6);
+  --shadow-focus: 0 0 0 3px rgba(91, 140, 255, 0.28);
+  --glow-blue: 0 0 12px rgba(91, 140, 255, 0.5);
+  --glow-green: 0 0 10px rgba(52, 211, 153, 0.55);
+  --glow-orange: 0 0 10px rgba(251, 191, 36, 0.5);
+  --glow-red: 0 0 10px rgba(251, 113, 133, 0.55);
 
-  --highlight: rgba(50, 145, 255, 0.22);
+  --scrollbar: #2c3554;
+  --scrollbar-hover: #3d4870;
+
+  --highlight: rgba(91, 140, 255, 0.25);
 }
 
 * {
@@ -153,13 +207,13 @@ body {
   letter-spacing: -0.01em;
 }
 
-[data-theme="dark"] ::selection {
-  background: rgba(50, 145, 255, 0.28);
+::selection {
+  background: rgba(79, 110, 247, 0.2);
+  color: var(--text);
 }
 
-::selection {
-  background: rgba(0, 112, 243, 0.15);
-  color: var(--text);
+[data-theme="dark"] ::selection {
+  background: rgba(91, 140, 255, 0.32);
 }
 
 .app-layout {
@@ -167,4 +221,104 @@ body {
   display: flex;
   flex-direction: column;
   position: relative;
+}
+
+/* ========================================================
+   Motion keyframes — 多彩动效基元
+   ======================================================== */
+
+/* 存活状态点：光晕呼吸 */
+@keyframes pulse-live {
+  0%,
+  100% {
+    box-shadow: 0 0 3px currentColor;
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 9px currentColor;
+    opacity: 0.72;
+  }
+}
+
+/* 启动中：行内微光扫过 */
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* 极光背景缓慢漂移（空态 hero） */
+@keyframes aurora-drift {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  33% {
+    transform: translate(4%, -3%) scale(1.06);
+  }
+  66% {
+    transform: translate(-3%, 3%) scale(1.03);
+  }
+}
+
+/* 弹层入场 */
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 未读徽标轻 pulse */
+@keyframes unread-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(91, 140, 255, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(91, 140, 255, 0);
+  }
+}
+
+/* 加载旋转 */
+@keyframes jb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 图表条生长 */
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

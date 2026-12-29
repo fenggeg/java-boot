@@ -1,4 +1,4 @@
-import {memo} from "react";
+import {memo, useState} from "react";
 import {App, Dropdown, Tooltip} from "antd";
 import {
     CaretDown,
@@ -10,11 +10,13 @@ import {
     Package,
     Refresh,
     Settings,
+    Stop,
     Trash,
 } from "./Icons";
 import {useStore} from "../store";
 import * as api from "../api";
 import ServiceCard from "./ServiceCard";
+import ContextMenu, {type ContextMenuState} from "./ContextMenu";
 import type {Project, Service} from "../types";
 import {canStartStatus, isBusyStatus, isTransientStatus} from "../types";
 
@@ -50,6 +52,8 @@ interface Props {
   onRescan: (project: Project) => void;
   onConfigEnv: (project: Project) => void;
   onGraph: (project: Project) => void;
+  /** 分组彩色标识序号（0 起，6 色循环） */
+  hueIndex: number;
 }
 
 export default function ProjectGroup({
@@ -60,12 +64,14 @@ export default function ProjectGroup({
   onRescan,
   onConfigEnv,
   onGraph,
+  hueIndex,
 }: Props) {
   const services = useStore((s) => s.services);
   const runtimes = useStore((s) => s.runtimes);
   const removeProject = useStore((s) => s.removeProject);
   const refreshServices = useStore((s) => s.refreshServices);
   const { message, modal } = App.useApp();
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
   const groupServices = services.filter((s) => s.project_id === project.id);
   const runningCount = groupServices.filter((s) =>
@@ -85,6 +91,8 @@ export default function ProjectGroup({
       message.info("项目下所有服务已在运行中");
       return;
     }
+    const msgKey = `startAll:${project.id}`;
+    message.loading({content: `正在启动 ${stopped.length} 个服务…`, key: msgKey, duration: 0});
     try {
       const ids = stopped.map((s) => s.id);
       const result = await api.startServicesBatch(ids);
@@ -92,19 +100,42 @@ export default function ProjectGroup({
       const failCount = result.failed.length;
       const skipCount = result.skipped.length;
       if (failCount === 0) {
-        message.success(`已启动 ${okCount} 个服务${skipCount > 0 ? `（跳过 ${skipCount} 个已在运行的）` : ""}`);
+        message.success({content: `已启动 ${okCount} 个服务${skipCount > 0 ? `（跳过 ${skipCount} 个已在运行的）` : ""}`, key: msgKey, duration: 3});
       } else {
         const failNames = result.failed
           .map(([id, _]) => services.find((s) => s.id === id)?.name ?? id)
           .join("、");
-        message.warning(
-          `启动完成: ${okCount} 成功, ${failCount} 失败（${failNames}）${skipCount > 0 ? `, ${skipCount} 跳过` : ""}`,
-        );
+        message.warning({
+          content: `启动完成: ${okCount} 成功, ${failCount} 失败（${failNames}）${skipCount > 0 ? `, ${skipCount} 跳过` : ""}`,
+          key: msgKey,
+          duration: 5,
+        });
       }
       await refreshServices();
     } catch (e) {
-      message.error(`启动失败: ${api.toErrMsg(e)}`);
+      message.error({content: `启动失败: ${api.toErrMsg(e)}`, key: msgKey, duration: 4});
     }
+  };
+
+  /// 停止本项目下所有活跃服务（运行/启动/编译/停止中）
+  const handleStopProject = async () => {
+    const busy = groupServices.filter((s) =>
+      isBusyStatus(runtimes[s.id]?.status ?? "stopped")
+    );
+    if (busy.length === 0) {
+      message.info("项目下没有运行中的服务");
+      return;
+    }
+    const msgKey = `stopProject:${project.id}`;
+    message.loading({content: `正在停止 ${busy.length} 个服务…`, key: msgKey, duration: 0});
+    const results = await Promise.allSettled(busy.map((s) => api.stopService(s.id)));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    if (failed === 0) {
+      message.success({content: `已停止 ${busy.length} 个服务`, key: msgKey, duration: 3});
+    } else {
+      message.warning({content: `停止完成: ${busy.length - failed} 成功, ${failed} 失败`, key: msgKey, duration: 4});
+    }
+    await refreshServices();
   };
 
   const handleDeleteProject = async () => {
@@ -124,11 +155,18 @@ export default function ProjectGroup({
       return;
     }
     const ids = groupServices.map((s) => s.id);
+    const msgKey = `pkgAll:${project.id}`;
+    message.loading({
+      content: `正在串行打包 ${ids.length} 个服务（可能需要几分钟）…`,
+      key: msgKey,
+      duration: 0,
+    });
     try {
       const result = await api.packageProjectServices(ids);
       const okCount = result.succeeded.length;
       const failCount = result.failed.length;
       if (failCount === 0) {
+        message.destroy(msgKey);
         // 全部成功：弹窗展示每个服务的 jar 路径
         const jarList = result.succeeded
           .map(([sid, jarPath]) => {
@@ -157,18 +195,35 @@ export default function ProjectGroup({
         const failNames = result.failed
           .map(([id, _]) => services.find((s) => s.id === id)?.name ?? id)
           .join("、");
-        message.warning(
-          `打包完成: ${okCount} 成功, ${failCount} 失败（${failNames}）`,
-        );
+        message.warning({
+          content: `打包完成: ${okCount} 成功, ${failCount} 失败（${failNames}）`,
+          key: msgKey,
+          duration: 5,
+        });
       }
       await refreshServices();
     } catch (e) {
-      message.error(`打包失败: ${api.toErrMsg(e)}`);
+      message.error({content: `打包失败: ${api.toErrMsg(e)}`, key: msgKey, duration: 4});
     }
   };
 
-  // 项目级 More 下拉菜单（收纳低频操作）
+  // 项目级 More 下拉菜单（收纳低频操作）；右键菜单复用同一套
   const moreMenuItems = [
+    {
+      key: "startAll",
+      label: "全部启动",
+      icon: <Layers size={13} />,
+      disabled: isBusy,
+      onClick: () => handleStartAll(),
+    },
+    {
+      key: "stopProject",
+      label: "停止本项目",
+      icon: <Stop size={12} />,
+      disabled: runningCount === 0,
+      onClick: () => handleStopProject(),
+    },
+    { type: "divider" as const },
     {
       key: "rescan",
       label: "重新扫描项目",
@@ -221,10 +276,18 @@ export default function ProjectGroup({
   ];
 
   return (
-    <div className="project-group">
+    <div
+      className="project-group"
+      style={{"--group-hue": `var(--hue-${(hueIndex % 6) + 1})`} as React.CSSProperties}
+    >
       <div
         className="project-group-header"
         onClick={onToggleCollapse}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setCtxMenu({x: e.clientX, y: e.clientY});
+        }}
       >
         <span className="caret">
           {collapsed ? <CaretRight size={10} /> : <CaretDown size={10} />}
@@ -241,13 +304,12 @@ export default function ProjectGroup({
           onClick={(e) => e.stopPropagation()}
         >
           {/* 高频：一键启动 */}
-          <Tooltip title="一键启动项目下所有服务">
+          <Tooltip title={isBusy ? "有服务正在启动/编译中，请稍候" : "一键启动项目下所有服务"}>
             <button
               className="icon-btn sm accent"
               disabled={isBusy}
               onClick={() => handleStartAll()}
               aria-label="全部启动"
-              style={isBusy ? { opacity: 0.4, cursor: "not-allowed" } : undefined}
             >
               <Layers size={13} />
             </button>
@@ -268,6 +330,9 @@ export default function ProjectGroup({
         <div className="ungrouped-empty">
           暂无服务，点击「更多」→「重新扫描项目」发现模块
         </div>
+      )}
+      {ctxMenu && (
+        <ContextMenu menu={ctxMenu} items={moreMenuItems} onClose={() => setCtxMenu(null)} />
       )}
     </div>
   );

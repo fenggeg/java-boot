@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {App as AntApp, Dropdown, Tabs, Alert, Button} from "antd";
+import {App as AntApp, Alert, Button, Tabs} from "antd";
 import {listen, type UnlistenFn,} from "@tauri-apps/api/event";
 import {useShallow} from "zustand/react/shallow";
 import {useStore} from "./store";
@@ -12,6 +12,8 @@ import AddProjectModal from "./components/AddProjectModal";
 import AddServiceModal from "./components/AddServiceModal";
 import ServiceConfigModal from "./components/ServiceConfigModal";
 import SettingsDrawer from "./components/SettingsDrawer";
+import QuickSwitcher from "./components/QuickSwitcher";
+import ContextMenu, {type ContextMenuState} from "./components/ContextMenu";
 import {HeroLogo, Terminal} from "./components/Icons";
 
 type ContextMenuAction =
@@ -60,11 +62,9 @@ export default function App() {
     return localStorage.getItem("javaboot:sidebarCollapsed") === "1";
   });
   // Tab 右键菜单上下文
-  const [contextMenu, setContextMenu] = useState<{
-    serviceId: string;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState & {serviceId: string} | null>(null);
+  // Ctrl+K 快速切换器
+  const [quickOpen, setQuickOpen] = useState(false);
   const { message } = AntApp.useApp();
 
   // 初始化 + 事件监听
@@ -142,6 +142,38 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refreshDaemon]);
 
+  // ---- 全局快捷键：Ctrl+K 快速切换 / Ctrl+W 关 Tab / Ctrl+Tab 切 Tab ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (!ctrl || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        setQuickOpen((v) => !v);
+      } else if (k === "w") {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = useStore.getState().selectedServiceId;
+        if (id) closeTab(id);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        const {openedTabs, selectedServiceId, selectService} = useStore.getState();
+        if (openedTabs.length > 1) {
+          const idx = Math.max(0, openedTabs.indexOf(selectedServiceId ?? ""));
+          const next = e.shiftKey
+            ? (idx - 1 + openedTabs.length) % openedTabs.length
+            : (idx + 1) % openedTabs.length;
+          selectService(openedTabs[next]!);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [closeTab]);
+
   const handleAdded = useCallback(async () => {
     await refreshServices();
   }, [refreshServices]);
@@ -208,6 +240,14 @@ export default function App() {
           <span
             style={{ display: "flex", alignItems: "center", gap: 8 }}
             onContextMenu={(e) => handleContextMenu(e, s.id)}
+            onMouseDown={(e) => {
+              // 中键关闭 Tab（IDE 惯例）
+              if (e.button === 1) {
+                e.preventDefault();
+                e.stopPropagation();
+                closeTab(s.id);
+              }
+            }}
           >
             <span
               className={`status-node ${meta.live ? "live" : ""}`}
@@ -219,7 +259,7 @@ export default function App() {
         ),
       };
     });
-  }, [services, openedTabs, runtimes, unreadMap, handleContextMenu]);
+  }, [services, openedTabs, runtimes, unreadMap, handleContextMenu, closeTab]);
 
   return (
     <div className="app-layout">
@@ -256,8 +296,12 @@ export default function App() {
               </div>
               <div className="hero-title">JavaBoot Launcher</div>
               <div className="hero-sub">
-                轻量本地 Spring Boot 服务编排。点击左侧
-                <span className="accent"> 添加项目</span> 开始
+                轻量本地 Spring Boot 服务编排：一键识别、启动、盯日志
+              </div>
+              <div className="hero-cta">
+                <Button type="primary" size="large" onClick={() => setAddProjectOpen(true)}>
+                  添加项目
+                </Button>
               </div>
             </div>
           ) : openedTabs.length === 0 ? (
@@ -266,7 +310,8 @@ export default function App() {
                 <Terminal size={56} />
               </div>
               <div className="hero-sub">
-                从左侧服务列表选择一个服务，在此查看实时日志
+                从左侧服务列表选择一个服务查看实时日志，或按{" "}
+                <span className="kbd">Ctrl</span>+<span className="kbd">K</span> 快速跳转
               </div>
             </div>
           ) : (
@@ -293,37 +338,23 @@ export default function App() {
         </div>
       </div>
 
-      {/* Tab 右键菜单 */}
+      {/* Tab 右键菜单（统一 ContextMenu 组件） */}
       {contextMenu && (
-        <Dropdown
-          open={true}
-          trigger={["contextMenu"]}
-          onOpenChange={(open) => { if (!open) closeContextMenu(); }}
-          menu={{
-            items: [
-              { key: "close", label: "关闭", onClick: () => handleContextAction("close", contextMenu.serviceId) },
-              { key: "closeOthers", label: "关闭其他", disabled: openedTabs.length <= 1, onClick: () => handleContextAction("closeOthers", contextMenu.serviceId) },
-              { key: "closeAll", label: "关闭全部", onClick: () => handleContextAction("closeAll", contextMenu.serviceId) },
-              { type: "divider" as const },
-              { key: "copyName", label: "复制服务名", onClick: () => handleContextAction("copyName", contextMenu.serviceId) },
-            ],
-          }}
-        >
-          <div
-            style={{
-              position: "fixed",
-              left: contextMenu.x,
-              top: contextMenu.y,
-              // 锚点必须非 0 尺寸：0x0 的 fixed 元素会被 rc-trigger 判定为
-              // 不可见（offsetParent 为 null 且宽高为 0），导致弹层永不对齐、菜单无法显示
-              width: 1,
-              height: 1,
-              opacity: 0,
-              pointerEvents: "none",
-            }}
-          />
-        </Dropdown>
+        <ContextMenu
+          menu={contextMenu}
+          onClose={closeContextMenu}
+          items={[
+            { key: "close", label: "关闭", onClick: () => handleContextAction("close", contextMenu.serviceId) },
+            { key: "closeOthers", label: "关闭其他", disabled: openedTabs.length <= 1, onClick: () => handleContextAction("closeOthers", contextMenu.serviceId) },
+            { key: "closeAll", label: "关闭全部", onClick: () => handleContextAction("closeAll", contextMenu.serviceId) },
+            { type: "divider" as const },
+            { key: "copyName", label: "复制服务名", onClick: () => handleContextAction("copyName", contextMenu.serviceId) },
+          ]}
+        />
       )}
+
+      {/* Ctrl+K 快速切换器 */}
+      <QuickSwitcher open={quickOpen} onClose={() => setQuickOpen(false)} />
 
       <AddProjectModal
         open={addProjectOpen}

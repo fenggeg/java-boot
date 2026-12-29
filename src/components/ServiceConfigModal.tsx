@@ -103,6 +103,8 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
   const [form] = Form.useForm();
   const { message } = App.useApp();
   const [saving, setSaving] = useState(false);
+  // 依赖列表异步加载未完成前禁止保存，避免把上一个服务的依赖写到当前服务
+  const [depsLoading, setDepsLoading] = useState(false);
 
   const [cfg, dispatch] = useReducer(configReducer, INITIAL_CONFIG);
 
@@ -132,10 +134,14 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
         },
       });
 
-      // 加载依赖列表
+      // 加载依赖列表：先同步清空旧值再异步拉取，消除「切换服务后
+      // 旧依赖残留 + 快速保存」的竞态；加载期间禁用保存按钮
+      dispatch({ type: "set_dependencies", value: [] });
+      setDepsLoading(true);
       api.getServiceDependencies(service.id)
         .then((deps) => dispatch({ type: "set_dependencies", value: deps }))
-        .catch(() => dispatch({ type: "set_dependencies", value: [] }));
+        .catch(() => dispatch({ type: "set_dependencies", value: [] }))
+        .finally(() => setDepsLoading(false));
     }
   }, [service, form]);
 
@@ -192,6 +198,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
       okText="保存"
       cancelText="取消"
       confirmLoading={saving}
+      okButtonProps={{ disabled: depsLoading }}
       width={600}
       destroyOnClose
     >

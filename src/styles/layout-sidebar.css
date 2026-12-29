@@ -8,7 +8,7 @@
 }
 
 /* ========================================================
-   Sidebar — solid column + hairline
+   Sidebar — 实色列 + 发丝线，项目分组彩色标识
    ======================================================== */
 .sidebar {
   min-width: 280px;
@@ -20,8 +20,10 @@
   flex-shrink: 0;
   overflow: hidden;
   position: relative;
-  animation: fade-in 0.12s var(--ease-out) both;
-  transition: width 0.18s var(--ease), min-width 0.18s var(--ease);
+  animation: fade-in var(--dur-fast) var(--ease-out) both;
+  transition:
+    width var(--dur) var(--ease),
+    min-width var(--dur) var(--ease);
 }
 
 /* 拖拽调整宽度时禁用过渡，保证跟手 */
@@ -29,7 +31,7 @@
   transition: none;
 }
 
-/* 可拖拽分隔条（贴右缘，与文件树分隔条交互一致） */
+/* 可拖拽分隔条 */
 .sidebar-resizer {
   position: absolute;
   top: 0;
@@ -39,7 +41,7 @@
   cursor: col-resize;
   z-index: 20;
   background: transparent;
-  transition: background 0.12s var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 
 .sidebar-resizer:hover,
@@ -47,18 +49,48 @@
   box-shadow: inset -2px 0 0 var(--blue);
 }
 
-/* 收起态：窄条只留一个展开按钮 */
+/* 收起态：窄条 = 展开按钮 + 运行中服务状态点 */
 .sidebar.sidebar-collapsed {
-  width: 40px;
-  min-width: 40px;
-  max-width: 40px;
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
   align-items: center;
   padding-top: 8px;
+  gap: 6px;
 }
 
 .sidebar-expand-btn {
   width: 28px;
   height: 28px;
+}
+
+.collapsed-dots {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  overflow-y: auto;
+  width: 100%;
+}
+
+.collapsed-dot-btn {
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.collapsed-dot-btn:hover {
+  background: var(--surface-2);
+  transform: scale(1.15);
 }
 
 .sidebar-header {
@@ -89,6 +121,8 @@
 
 .project-group {
   margin-bottom: 2px;
+  /* 分组彩色标识：由 ProjectGroup 按序号注入 --group-hue */
+  --group-hue: var(--hue-1);
 }
 
 .project-group-header {
@@ -103,7 +137,7 @@
   font-weight: 500;
   letter-spacing: -0.005em;
   border-radius: var(--r-sm);
-  transition: background 0.12s var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 
 .project-group-header:hover {
@@ -113,12 +147,13 @@
 .project-group-header .caret {
   color: var(--text-3);
   display: inline-flex;
-  transition: transform 0.12s var(--ease);
+  transition: transform var(--dur-fast) var(--ease);
 }
 
 .project-group-header .group-icon {
-  color: var(--text-3);
+  color: var(--group-hue);
   display: inline-flex;
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--group-hue) 45%, transparent));
 }
 
 .project-group-header .group-name {
@@ -132,12 +167,12 @@
 .project-group-count {
   margin-left: auto;
   font-size: 11px;
-  color: var(--text-3);
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--group-hue) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--group-hue) 30%, transparent);
   font-variant-numeric: tabular-nums;
 }
 
@@ -145,10 +180,11 @@
   display: flex;
   gap: 2px;
   opacity: 0;
-  transition: opacity 0.12s var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
-.project-group-header:hover .project-group-actions {
+.project-group-header:hover .project-group-actions,
+.project-group-header:focus-within .project-group-actions {
   opacity: 1;
 }
 

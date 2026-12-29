@@ -263,7 +263,10 @@ export default function AddProjectModal({
 
       {scanning && (
         <div style={{ textAlign: "center", padding: 40 }}>
-          <Spin tip="正在扫描 modules..." />
+          <Spin />
+          <div style={{ marginTop: 12, fontSize: 12, color: "var(--text-3)" }}>
+            正在扫描 modules...
+          </div>
         </div>
       )}
 

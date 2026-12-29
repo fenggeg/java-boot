@@ -1,5 +1,5 @@
 /* ========================================================
-   Icon button — shared, square compact press
+   Icon button — shared, square compact press (spring micro-motion)
    ======================================================== */
 .icon-btn {
   display: inline-flex;
@@ -12,18 +12,28 @@
   background: transparent;
   color: var(--text-2);
   cursor: pointer;
-  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease-spring);
   padding: 0;
 }
 
 .icon-btn:hover {
   background: var(--surface-2);
   color: var(--text);
+  transform: translateY(-1px);
 }
 
 .icon-btn:active {
-  transform: none;
+  transform: scale(0.94);
   background: var(--surface-3);
+}
+
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .icon-btn.danger:hover {
@@ -41,40 +51,50 @@
   height: 24px;
 }
 
+/* 行内加载指示器（busy 按钮替换图标） */
+.jb-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--blue-soft);
+  border-top-color: var(--blue);
+  animation: jb-spin 0.7s linear infinite;
+}
+
 /* ========================================================
-   Ant Design overrides — engineering minimal
+   Ant Design overrides — Nebula Console
    ======================================================== */
 .ant-btn {
   font-family: var(--font-sans) !important;
-  border-radius: var(--r-sm) !important;
+  border-radius: 8px !important;
   font-weight: 500 !important;
   letter-spacing: -0.01em !important;
-  transition: all 0.12s var(--ease) !important;
+  transition: all var(--dur-fast) var(--ease) !important;
 }
 
+/* 主按钮：极光渐变 + 悬浮光晕 + 按压回弹 */
 .ant-btn-primary {
-  background: var(--blue) !important;
+  background: var(--grad-brand) !important;
   color: #ffffff !important;
-  border-color: var(--blue) !important;
-  box-shadow: none !important;
+  border: none !important;
+  box-shadow: var(--shadow-sm) !important;
 }
 
 .ant-btn-primary:hover:not(:disabled) {
-  background: var(--blue-hover) !important;
-  border-color: var(--blue-hover) !important;
-  transform: none;
-  box-shadow: none !important;
+  background: var(--grad-brand-hover) !important;
+  box-shadow: var(--glow-blue) !important;
+  transform: translateY(-1px);
 }
 
 .ant-btn-primary:active:not(:disabled) {
-  background: var(--blue-pressed) !important;
-  transform: none;
+  transform: scale(0.97);
+  box-shadow: none !important;
 }
 
 .ant-btn-primary:disabled {
   background: var(--surface-3) !important;
   color: var(--text-4) !important;
-  border-color: transparent !important;
   box-shadow: none !important;
 }
 
@@ -86,8 +106,8 @@
 
 .ant-btn-default:hover {
   background: var(--surface-2) !important;
-  color: var(--text) !important;
-  border-color: var(--border-2) !important;
+  color: var(--blue) !important;
+  border-color: var(--blue) !important;
 }
 
 .ant-btn-text {
@@ -109,6 +129,7 @@
 .ant-btn-dangerous:not(.ant-btn-text):not(.ant-btn-link):hover {
   background: var(--red-soft) !important;
   border-color: var(--red) !important;
+  box-shadow: var(--glow-red);
 }
 
 .ant-btn-text.ant-btn-dangerous,
@@ -122,35 +143,31 @@
   background: var(--red-soft) !important;
 }
 
-/* 实心危险主按钮（Popconfirm 确认键等）— 扁平实底红，无投影无位移 */
+/* 实心危险主按钮（Popconfirm 确认键等） */
 .ant-btn-primary.ant-btn-dangerous {
   background: var(--red) !important;
-  border-color: var(--red) !important;
   color: #ffffff !important;
   box-shadow: none !important;
 }
 
 .ant-btn-primary.ant-btn-dangerous:hover:not(:disabled) {
   background: var(--red-hover) !important;
-  border-color: var(--red-hover) !important;
-  transform: none;
-  box-shadow: none !important;
+  box-shadow: var(--glow-red) !important;
+  transform: translateY(-1px);
 }
 
 .ant-btn-primary.ant-btn-dangerous:active:not(:disabled) {
   background: var(--red-pressed) !important;
-  border-color: var(--red-pressed) !important;
-  transform: none;
+  transform: scale(0.97);
 }
 
 .ant-btn-primary.ant-btn-dangerous:disabled {
   background: var(--surface-3) !important;
   color: var(--text-4) !important;
-  border-color: transparent !important;
   box-shadow: none !important;
 }
 
-/* Tabs (card style in log panel) */
+/* Tabs (card style in log panel) — active 下划线为极光渐变 */
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab {
   background: transparent !important;
   border: none !important;
@@ -162,7 +179,7 @@
   letter-spacing: -0.01em;
   padding: 6px 12px !important;
   margin: 0 !important;
-  transition: all 0.12s var(--ease);
+  transition: all var(--dur-fast) var(--ease);
   position: relative;
 }
 
@@ -180,12 +197,13 @@
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active::after {
   content: "";
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 10px;
+  right: 10px;
   bottom: 0;
   height: 2px;
   border-radius: var(--r-pill);
-  background: var(--text);
+  background: var(--grad-brand);
+  box-shadow: var(--glow-blue);
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
@@ -204,10 +222,10 @@
   display: none !important;
 }
 
-/* Segmented — 扁平：track surface-2，选中项 surface + 1px 边框，无阴影 */
+/* Segmented — track surface-2，选中项渐变淡底 + 品牌字色 */
 .ant-segmented {
   background: var(--surface-2) !important;
-  border-radius: var(--r-sm) !important;
+  border-radius: 8px !important;
   padding: 2px !important;
   border: none !important;
 }
@@ -219,18 +237,18 @@
   font-weight: 500 !important;
   letter-spacing: -0.01em;
   border-radius: var(--r-sm) !important;
-  transition: color 0.12s var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .ant-segmented-item-selected {
-  color: var(--text) !important;
+  color: var(--blue) !important;
 }
 
 .ant-segmented-thumb {
   background: var(--surface) !important;
   border-radius: var(--r-sm) !important;
   border: 1px solid var(--border);
-  box-shadow: none !important;
+  box-shadow: var(--shadow-sm) !important;
 }
 
 /* Input */
@@ -241,9 +259,9 @@
   background: var(--surface-2) !important;
   border-color: var(--border-2) !important;
   color: var(--text) !important;
-  border-radius: var(--r-md) !important;
+  border-radius: 8px !important;
   font-family: var(--font-sans) !important;
-  transition: all 0.12s var(--ease) !important;
+  transition: all var(--dur-fast) var(--ease) !important;
 }
 
 .ant-input:hover,
@@ -260,6 +278,11 @@
   background: var(--surface) !important;
 }
 
+.ant-input-status-error,
+.ant-input-affix-wrapper-status-error {
+  border-color: var(--red) !important;
+}
+
 .ant-input::placeholder {
   color: var(--text-4) !important;
 }
@@ -268,7 +291,7 @@
   background: transparent !important;
 }
 
-/* Modal / Drawer — 实色面板 + 发丝线 + 轻浮层阴影 */
+/* Modal / Drawer — 圆润面板 + 弹入动效 */
 .ant-modal-content,
 .ant-drawer-content {
   background: var(--surface) !important;
@@ -284,6 +307,7 @@
 
 .ant-modal-content {
   padding: 0 !important;
+  animation: pop-in var(--dur) var(--ease-out) both;
 }
 
 .ant-modal-header {
@@ -330,7 +354,7 @@
   border-radius: var(--r-sm) !important;
   display: grid !important;
   place-items: center !important;
-  transition: all 0.12s var(--ease) !important;
+  transition: all var(--dur-fast) var(--ease) !important;
 }
 
 .ant-modal-close:hover,
@@ -400,7 +424,7 @@
 .ant-tree-treenode {
   padding: 2px 6px !important;
   border-radius: var(--r-sm) !important;
-  transition: background 0.12s var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 
 .ant-tree-treenode:hover {
@@ -410,7 +434,7 @@
 .ant-tree-checkbox-inner {
   background: var(--surface) !important;
   border-color: var(--border-3) !important;
-  border-radius: var(--r-sm) !important;
+  border-radius: 4px !important;
 }
 
 .ant-tree-checkbox-checked .ant-tree-checkbox-inner {
@@ -426,32 +450,25 @@
   background: var(--surface-2) !important;
 }
 
-/* Drawer */
-.ant-drawer-header {
-  border-bottom: 1px solid var(--border) !important;
-}
-
-/* Tooltip — solid dark chip */
+/* Tooltip — 深海军蓝 chip */
 .ant-tooltip-inner {
-  background: #171717 !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  border: none !important;
-  border-radius: var(--r-sm) !important;
+  background: #10152a !important;
+  border: 1px solid #2a3355 !important;
+  border-radius: 8px !important;
   font-family: var(--font-sans) !important;
   font-size: 12px !important;
   font-weight: 400 !important;
   letter-spacing: -0.01em !important;
-  color: #fafafa !important;
-  padding: 4px 8px !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18) !important;
+  color: #e9edfa !important;
+  padding: 5px 9px !important;
+  box-shadow: var(--shadow-md) !important;
 }
 
 .ant-tooltip-arrow::before {
-  background: #171717 !important;
+  background: #10152a !important;
 }
 
-/* Popover / Popconfirm — solid card */
+/* Popover / Popconfirm */
 .ant-popover-inner,
 .ant-popconfirm.ant-popover .ant-popover-inner {
   background: var(--surface) !important;
@@ -461,7 +478,6 @@
   padding: 4px !important;
 }
 
-/* 箭头与卡片同色（antd 默认恒为浅色算法的白底，暗色下会脱节） */
 .ant-popover-arrow::before,
 .ant-popconfirm-arrow::before {
   background: var(--surface) !important;
@@ -481,7 +497,6 @@
   padding: 12px 16px !important;
 }
 
-/* Popconfirm 内容排版 — 图标/描述/按钮与卡片同一套字色与间距 */
 .ant-popconfirm-message-icon {
   display: inline-flex;
   align-items: center;
@@ -506,16 +521,15 @@
   margin-inline-start: 0 !important;
 }
 
-/* Dropdown menu — solid */
+/* Dropdown menu */
 .ant-dropdown-menu,
 .ant-popover-inner .ant-dropdown-menu {
   background: var(--surface) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
   border: 1px solid var(--border);
   border-radius: var(--r-md) !important;
   box-shadow: var(--shadow-md) !important;
   padding: 4px !important;
+  animation: pop-in var(--dur-fast) var(--ease-out) both;
 }
 
 .ant-dropdown-menu-item {
@@ -523,7 +537,7 @@
   font-family: var(--font-sans) !important;
   font-size: 13px !important;
   border-radius: var(--r-sm) !important;
-  transition: background 0.12s var(--ease) !important;
+  transition: background var(--dur-fast) var(--ease);
 }
 
 .ant-dropdown-menu-item:hover {
@@ -550,15 +564,15 @@
   border-radius: 50% !important;
 }
 
-/* Switch — 扁平轨道，手柄无阴影；开启态用唯一强调蓝 */
+/* Switch — 开启态极光渐变 */
 .ant-switch {
   background: var(--surface-3) !important;
   border-radius: var(--r-pill) !important;
-  transition: background 0.2s var(--ease) !important;
+  transition: background var(--dur) var(--ease) !important;
 }
 
 .ant-switch-checked {
-  background: var(--blue) !important;
+  background: var(--grad-brand) !important;
 }
 
 .ant-switch-checked .ant-switch-inner {
@@ -566,7 +580,7 @@
 }
 
 .ant-switch-handle::before {
-  box-shadow: none !important;
+  box-shadow: var(--shadow-sm) !important;
 }
 
 /* Empty */
@@ -594,8 +608,6 @@
 /* AutoComplete / Select dropdown */
 .ant-select-dropdown {
   background: var(--surface) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
   border: 1px solid var(--border);
   border-radius: var(--r-md) !important;
   box-shadow: var(--shadow-md) !important;
@@ -613,20 +625,16 @@
   color: var(--text) !important;
 }
 
-/* ========================================================
-   Entrance — 纯 opacity 短渐入，无位移无交错
-   ======================================================== */
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+/* Progress — 极光渐变条 */
+.ant-progress-bg {
+  background: var(--grad-brand) !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
+/* message / notification 提示与主题同底 */
+.ant-message-notice-content {
+  background: var(--surface) !important;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md) !important;
+  box-shadow: var(--shadow-md) !important;
+  color: var(--text) !important;
 }

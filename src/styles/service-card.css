@@ -1,5 +1,5 @@
 /* ========================================================
-   Service Card — compact list row, solid hover
+   Service Card — compact list row，多彩状态 + 微动效
    ======================================================== */
 .service-card {
   display: flex;
@@ -8,60 +8,71 @@
   padding: 8px 10px 8px 12px;
   margin: 0 2px;
   cursor: pointer;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   position: relative;
-  transition: background 0.12s var(--ease);
+  overflow: hidden;
+  transition:
+    background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease-spring),
+    box-shadow var(--dur-fast) var(--ease);
+  outline: none;
 }
 
 .service-card:hover {
   background: var(--surface-2);
+  transform: translateX(2px);
+}
+
+.service-card:focus-visible {
+  box-shadow: var(--shadow-focus);
 }
 
 .service-card:active {
-  transform: none;
+  transform: translateX(2px) scale(0.995);
 }
 
 .service-card.active {
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--blue) 9%, var(--surface-2));
   box-shadow: inset 2px 0 0 var(--blue);
-}
-
-.service-card.active::before {
-  display: none;
 }
 
 .service-card.conflict {
   box-shadow: inset 2px 0 0 var(--red);
 }
 
-.service-card.conflict::before {
-  display: none;
+.service-card.conflict.active {
+  box-shadow:
+    inset 2px 0 0 var(--red),
+    inset 0 0 0 1px color-mix(in srgb, var(--red) 25%, transparent);
 }
 
+/* 启动/编译/停止中：微光扫过动效 */
+.service-card.transient::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--orange) 9%, transparent) 50%,
+    transparent 70%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.8s linear infinite;
+  pointer-events: none;
+}
+
+/* 状态点：存活态光晕呼吸 */
 .status-node {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex-shrink: 0;
   position: relative;
   border-radius: 50%;
-  transition: none;
 }
 
-.service-card:hover .status-node {
-  transform: none;
-}
-
-.status-node::after {
-  display: none;
-}
-
-.status-node.live::after {
-  display: none;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
+.status-node.live {
+  animation: pulse-live 1.8s ease-in-out infinite;
 }
 
 .service-card-info {
@@ -107,6 +118,20 @@
   color: var(--text-4);
 }
 
+/* 实时计时（启动中每秒跳动） */
+.meta-elapsed {
+  color: var(--orange);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-startup {
+  color: var(--green);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
 .service-card-ports {
   display: flex;
   gap: 4px;
@@ -125,14 +150,15 @@
   cursor: pointer;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
-  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  transition: all var(--dur-fast) var(--ease);
 }
 
 .port-tag:hover {
-  background: var(--blue);
-  border-color: var(--blue);
+  background: var(--grad-brand);
+  border-color: transparent;
   color: #ffffff;
-  transform: none;
+  box-shadow: var(--glow-blue);
+  transform: translateY(-1px);
 }
 
 .port-tag.conflict {
@@ -146,12 +172,13 @@
   align-items: center;
   gap: 4px;
   opacity: 0;
-  transition: opacity 0.12s var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
   flex-shrink: 0;
 }
 
 .service-card:hover .service-card-actions,
-.service-card.active .service-card-actions {
+.service-card.active .service-card-actions,
+.service-card:focus-within .service-card-actions {
   opacity: 1;
 }
 
@@ -161,6 +188,7 @@
   border-radius: 50%;
   background: var(--blue);
   flex-shrink: 0;
+  animation: unread-pulse 2s ease-in-out infinite;
 }
 
 .empty-state {

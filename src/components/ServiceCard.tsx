@@ -1,11 +1,28 @@
-import {memo, useEffect, useMemo, useState} from "react";
-import {App, Dropdown, Switch, Tooltip} from "antd";
-import {Activity, Broom, Code, FolderOpen, More, Package, Play, Restart, Settings, Stop, Warning,} from "./Icons";
+import {memo, useEffect, useMemo, useRef, useState} from "react";
+import {App, Dropdown, Popover, Switch, Tooltip} from "antd";
+import {
+  Activity,
+  Broom,
+  Check,
+  Code,
+  Copy,
+  FolderOpen,
+  More,
+  Package,
+  Play,
+  Restart,
+  Settings,
+  Stop,
+  Warning,
+} from "./Icons";
 import {useStore} from "../store";
 import type {PhaseTiming, Service} from "../types";
-import {PHASE_LABEL, STATUS_META, canRestartStatus, canStartStatus, canStopStatus, isBusyStatus, isTransientStatus} from "../types";
+import {STATUS_META, isTransientStatus} from "../types";
 import * as api from "../api";
 import JvmDiagModal from "./JvmDiagModal";
+import ContextMenu, {type ContextMenuState} from "./ContextMenu";
+import StartupWaterfall from "./StartupWaterfall";
+import {useServiceActions} from "../hooks/useServiceActions";
 
 interface Props {
   service: Service;
@@ -16,35 +33,30 @@ interface Props {
 // 噪声端口（JMX/DevTools/H2 等）由后端在 runtime.ports / runtime.service_ports
 // 返回前统一过滤，前端无需维护重复列表，避免前后端漂移。
 
-function ServiceCardInner({ service, active, onConfig }: Props) {
-  const runtime = useStore((s) => s.runtimes[service.id]);
+function ServiceCardInner({service, active, onConfig}: Props) {
   const selectService = useStore((s) => s.selectService);
-  const refreshServices = useStore((s) => s.refreshServices);
-  const removeService = useStore((s) => s.removeService);
-  const { message, modal } = App.useApp();
-
-  const status = runtime?.status ?? "stopped";
+  const {message: actionsMessage} = App.useApp();
+  const actions = useServiceActions(service);
+  const {
+    runtime,
+    status,
+    busyAction,
+    showStart,
+    showStop,
+    showRestart,
+    actionsDisabled,
+    stopDisabled,
+    isBusy,
+  } = actions;
   const meta = STATUS_META[status];
-  const showStart = canStartStatus(status);
-  const showStop = canStopStatus(status);
-  const showRestart = canRestartStatus(status);
-  const [busy, setBusy] = useState(false);
-  // 停止单独管理：编译/启动过程中必须仍能点「停止」来中止流程，
-  // busy 只禁用启动/重启/编译/打包等操作按钮。
-  const [stopBusy, setStopBusy] = useState(false);
-  const actionsDisabled = busy || isTransientStatus(status);
-  const stopDisabled = stopBusy || status === "stopping";
+  const transient = isTransientStatus(status);
   // 原始选择器返回 boolean：日志 50ms 批量刷新不再触发卡片重渲染
   const hasUnread = useStore((s) => !!s.logs[service.id]?.hasUnread);
 
-  // ---- 启动瀑布：starting 期间 800ms 轮询，转 running 后定格一次 ----
+  // ---- 启动瀑布：过程中 500ms 轮询，转 running 后定格一次 ----
   const [waterfall, setWaterfall] = useState<PhaseTiming[] | null>(null);
   useEffect(() => {
-    if (
-      status !== "starting" &&
-      status !== "recompiling" &&
-      status !== "running"
-    ) {
+    if (status !== "starting" && status !== "recompiling" && status !== "running") {
       return;
     }
     let alive = true;
@@ -58,7 +70,7 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
     };
     fetchWf();
     if (status === "starting" || status === "recompiling") {
-      const iv = window.setInterval(fetchWf, 800);
+      const iv = window.setInterval(fetchWf, 500);
       return () => {
         alive = false;
         window.clearInterval(iv);
@@ -76,174 +88,103 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
     return last.startMs + last.durMs;
   }, [waterfall]);
 
-  const waterfallTip = useMemo(() => {
-    if (!waterfall?.length) return "";
-    return waterfall
-      .map(
-        (p) =>
-          `${PHASE_LABEL[p.phase] ?? p.phase}：${(p.durMs / 1000).toFixed(2)}s`,
-      )
-      .join("\n");
-  }, [waterfall]);
+  // ---- 实时计时：启动/编译/停止中每 100ms 跳动，不再停滞到启动完成 ----
+  // 锚点取「本次过程态首次观察时刻」与 runtime.started_at 的较早者，
+  // 保证 UI 中途挂载（如展开侧栏）也能显示接近真实的已耗时。
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const anchorRef = useRef<number | null>(null);
+  const startedAt = runtime?.started_at ?? null;
+  useEffect(() => {
+    if (!transient) {
+      anchorRef.current = null;
+      setElapsedMs(0);
+      return;
+    }
+    if (anchorRef.current == null) {
+      const spawnTs = startedAt ? Date.parse(startedAt) : NaN;
+      anchorRef.current = Number.isFinite(spawnTs)
+        ? Math.min(spawnTs, Date.now())
+        : Date.now();
+    }
+    const tick = () => setElapsedMs(Date.now() - anchorRef.current!);
+    tick();
+    const iv = window.setInterval(tick, 100);
+    return () => window.clearInterval(iv);
+  }, [transient, startedAt]);
 
   // JVM 诊断弹窗（仅运行中可用）
   const [diagOpen, setDiagOpen] = useState(false);
+  // 右键菜单
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
-  const handleStart = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      // 统一走带依赖编排的启动流程：后端根据实际依赖决定是否编排，
-      // 避免前端预判依赖（getServiceDependencies）与实际启动之间的 TOCTOU 竞态，
-      // 同时省掉一次 IPC 往返。无依赖时等价于普通启动。
-      await api.startServiceWithDependencies(service.id);
-      // 启动是异步的，真实结果通过 service://status 事件通知
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`启动失败: ${api.toErrMsg(e)}`);
-    } finally {
-      setBusy(false);
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({x: e.clientX, y: e.clientY});
+  };
+
+  // 键盘：Enter/Space 打开日志；↑↓ 在服务行间移动焦点
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      selectService(service.id);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const list = e.currentTarget.closest(".sidebar-list");
+      if (!list) return;
+      const cards = Array.from(list.querySelectorAll<HTMLElement>(".service-card"));
+      const idx = cards.indexOf(e.currentTarget);
+      const next = cards[idx + (e.key === "ArrowDown" ? 1 : -1)];
+      next?.focus();
     }
   };
 
-  const handleStop = async () => {
-    // 不再受 busy 限制：编译/启动中的进程必须能被强行停止
-    if (stopBusy) return;
-    setStopBusy(true);
-    try {
-      await api.stopService(service.id);
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`停止失败: ${api.toErrMsg(e)}`);
-    } finally {
-      setStopBusy(false);
-    }
-  };
-
-  const handleRestart = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.restartService(service.id);
-      // 重启是异步的，真实结果通过事件通知
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`重启失败: ${api.toErrMsg(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCompile = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.compileAndStart(service.id);
-      // 编译并启动是异步的
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`编译失败: ${api.toErrMsg(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRecompile = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.recompileAndStart(service.id);
-      // 重新编译并启动是异步的
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`重新编译失败: ${api.toErrMsg(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleClean = async () => {
-    try {
-      await api.cleanService(service.id);
-      message.success(`${service.name}: 清理完成`);
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`清理失败: ${api.toErrMsg(e)}`);
-    }
-  };
-
-  const handlePackage = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const result = await api.packageService(service.id);
-      if (result.jar_path) {
-        const jarPath = result.jar_path;
-        const sizeMb = (result.jar_size / 1024 / 1024).toFixed(1);
-        modal.success({
-          title: `${service.name}: 打包完成`,
-          content: (
-            <div style={{ wordBreak: "break-all", fontSize: 13 }}>
-              <div style={{ marginBottom: 8 }}>
-                产物：<code>{jarPath}</code>
-              </div>
-              <div style={{ color: "var(--text-3)", marginBottom: 4 }}>
-                大小：{sizeMb} MB
-              </div>
-            </div>
-          ),
-          okText: "打开目录",
-          cancelText: "复制路径",
-          okButtonProps: { icon: <FolderOpen size={14} /> },
-          onOk: () => api.revealPathInFileManager(jarPath),
-          onCancel: () => {
-            navigator.clipboard.writeText(jarPath).then(() => {
-              message.success("路径已复制");
-            });
-          },
-        });
-      } else {
-        message.success(`${service.name}: 打包完成（未找到 jar 产物，可能是聚合模块）`);
-      }
-    } catch (e) {
-      if (!api.isCancelledError(e)) message.error(`打包失败: ${api.toErrMsg(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleOpenTarget = () => {
-    // 拼接 working_dir/target 路径，用 revealPathInFileManager 打开
-    // working_dir 是绝对路径，target 是固定子目录
-    const targetDir = `${service.working_dir.replace(/\\/g, "/")}/target`;
-    api.revealPathInFileManager(targetDir).catch((e) =>
-      message.error(`打开失败: ${api.toErrMsg(e)}`),
-    );
-  };
-
-  const handleDelete = async () => {
-    try {
-      await api.deleteService(service.id);
-      removeService(service.id);
-      message.success("已删除服务");
-    } catch (e) {
-      message.error(`删除失败: ${api.toErrMsg(e)}`);
-    }
-  };
-
-  const handlePortClick = (port: number) => {
-    api.openInBrowser(port).catch((e) => message.error(`打开失败: ${api.toErrMsg(e)}`));
-  };
-
-  const handleToggleAutoRestart = async (enabled: boolean) => {
-    try {
-      await api.toggleAutoRestart(service.id, enabled);
-      await refreshServices();
-    } catch (e) {
-      message.error(`操作失败: ${api.toErrMsg(e)}`);
-    }
+  const copyName = () => {
+    navigator.clipboard
+      .writeText(service.name)
+      .then(() => actionsMessage.success(`已复制: ${service.name}`))
+      .catch(() => {});
   };
 
   const menuItems = [
+    {
+      key: "start",
+      label: "启动",
+      icon: <Play size={13} />,
+      disabled: !showStart || actionsDisabled,
+      onClick: () => void actions.start(),
+    },
+    {
+      key: "stop",
+      label: status === "stopping" ? "停止中…" : "停止",
+      icon: <Stop size={12} />,
+      disabled: !showStop || stopDisabled,
+      onClick: () => void actions.stop(),
+    },
+    {
+      key: "restart",
+      label: "重启",
+      icon: <Restart size={13} />,
+      disabled: !showRestart || actionsDisabled,
+      onClick: () => void actions.restart(),
+    },
+    {type: "divider" as const},
     {
       key: "config",
       label: "服务配置",
       icon: <Settings size={13} />,
       onClick: () => onConfig(service),
+    },
+    {
+      key: "autoRestart",
+      label: (
+        <span style={{display: "inline-flex", alignItems: "center", gap: 6}}>
+          自动重启
+          {service.auto_restart && <Check size={12} style={{color: "var(--green)"}} />}
+        </span>
+      ),
+      icon: <Restart size={13} />,
+      onClick: () => void actions.toggleAutoRestart(!service.auto_restart),
     },
     {
       key: "jvmdiag",
@@ -252,11 +193,13 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
       disabled: status !== "running",
       onClick: () => setDiagOpen(true),
     },
+    {type: "divider" as const},
     {
       key: "compile",
       label: "编译并启动",
       icon: <Code size={13} />,
-      onClick: handleCompile,
+      disabled: actionsDisabled,
+      onClick: () => void actions.compile(),
     },
     {
       key: "recompile",
@@ -269,14 +212,15 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
         </Tooltip>
       ),
       icon: <Code size={13} />,
-      onClick: handleRecompile,
+      disabled: actionsDisabled,
+      onClick: () => void actions.recompile(),
     },
     {
       key: "clean",
       label: "清理编译产物",
       icon: <Broom size={13} />,
-      disabled: isBusyStatus(status),
-      onClick: handleClean,
+      disabled: isBusy,
+      onClick: () => void actions.clean(),
     },
     {
       key: "package",
@@ -289,43 +233,75 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
         </Tooltip>
       ),
       icon: <Package size={13} />,
-      onClick: handlePackage,
+      disabled: actionsDisabled,
+      onClick: () => void actions.pkg(),
+    },
+    {type: "divider" as const},
+    {
+      key: "copyName",
+      label: "复制服务名",
+      icon: <Copy size={13} />,
+      onClick: copyName,
     },
     {
       key: "openTarget",
       label: "打开 target 目录",
       icon: <FolderOpen size={13} />,
-      onClick: handleOpenTarget,
+      onClick: actions.openTarget,
     },
-    { type: "divider" as const },
+    {type: "divider" as const},
     {
       key: "delete",
       label: "删除服务",
       danger: true,
-      onClick: () => {
-        modal.confirm({
-          title: "确认删除该服务？",
-          content: "删除后不可恢复，若服务正在运行将先停止。",
-          okText: "删除",
-          cancelText: "取消",
-          okButtonProps: { danger: true },
-          onOk: handleDelete,
-        });
-      },
+      onClick: actions.confirmDelete,
     },
   ];
+
+  const handlePortClick = (port: number) => {
+    api.openInBrowser(port).catch((e) => actionsMessage.error(`打开失败: ${api.toErrMsg(e)}`));
+  };
+
+  // 耗时展示：过程中实时跳动；完成后定格为就绪总耗时。点击展开彩色瀑布。
+  const timingNode =
+    transient && elapsedMs > 0 ? (
+      <Popover
+        content={<StartupWaterfall phases={waterfall ?? []} live />}
+        trigger="click"
+        placement="right"
+      >
+        <span className="meta-elapsed" onClick={(e) => e.stopPropagation()}>
+          {(elapsedMs / 1000).toFixed(1)}s
+        </span>
+      </Popover>
+    ) : status === "running" && startupMs != null && waterfall?.length ? (
+      <Popover
+        content={<StartupWaterfall phases={waterfall} />}
+        trigger="click"
+        placement="right"
+      >
+        <span className="meta-startup" onClick={(e) => e.stopPropagation()}>
+          启动 {(startupMs / 1000).toFixed(1)}s
+        </span>
+      </Popover>
+    ) : null;
 
   return (
     <div
       className={`service-card ${active ? "active" : ""} ${
         runtime?.port_conflict ? "conflict" : ""
-      }`}
+      } ${transient ? "transient" : ""}`}
       onClick={() => selectService(service.id)}
+      onContextMenu={handleContextMenu}
+      onKeyDown={handleKeyDown}
+      tabIndex={0}
+      role="button"
+      aria-label={`${service.name}，${meta.label}`}
     >
       {/* 状态点 */}
       <span
         className={`status-node ${meta.live ? "live" : ""}`}
-        style={{ background: meta.dot, color: meta.dot }}
+        style={{background: meta.dot, color: meta.dot}}
       />
 
       {hasUnread && <span className="unread-badge" />}
@@ -333,28 +309,11 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
       <div className="service-card-info">
         <span className="service-card-name">{service.name}</span>
         <div className="service-card-meta">
-          <span className="meta-status" style={{ color: meta.dot }}>
+          <span className="meta-status" style={{color: meta.dot}}>
             {meta.label}
           </span>
           {runtime?.pid && <span className="meta-pid">pid:{runtime.pid}</span>}
-          {(status === "running" || status === "starting" || status === "recompiling") &&
-            startupMs != null &&
-            waterfall &&
-            waterfall.length > 0 && (
-              <Tooltip
-                title={
-                  <div style={{ whiteSpace: "pre-line", fontSize: 12 }}>
-                    {waterfallTip}
-                  </div>
-                }
-              >
-                <span className="meta-startup">
-                  {status === "running"
-                    ? `启动 ${(startupMs / 1000).toFixed(1)}s`
-                    : `${(startupMs / 1000).toFixed(1)}s`}
-                </span>
-              </Tooltip>
-            )}
+          {timingNode}
           {runtime?.cpu_usage != null && status === "running" && (
             <span>cpu:{runtime.cpu_usage.toFixed(1)}%</span>
           )}
@@ -392,10 +351,8 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
             );
           })()}
           {runtime?.port_conflict && (
-            <Tooltip
-              title={`端口冲突: ${runtime.conflict_with.join(", ")}`}
-            >
-              <span style={{ display: "inline-flex", color: "var(--red)" }}>
+            <Tooltip title={`端口冲突: ${runtime.conflict_with.join(", ")}`}>
+              <span style={{display: "inline-flex", color: "var(--red)"}}>
                 <Warning size={12} />
               </span>
             </Tooltip>
@@ -414,19 +371,20 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
           <Switch
             size="small"
             checked={service.auto_restart}
-            onChange={handleToggleAutoRestart}
+            loading={busyAction === "autoRestart"}
+            onChange={(v) => void actions.toggleAutoRestart(v)}
           />
         </Tooltip>
         {showStart && (
           <Tooltip title="启动">
             <button
               className="icon-btn sm"
-              onClick={handleStart}
+              onClick={() => void actions.start()}
               disabled={actionsDisabled}
               aria-label="启动"
-              style={{ color: "var(--green)" }}
+              style={{color: "var(--green)"}}
             >
-              <Play size={13} />
+              {busyAction === "start" ? <span className="jb-spinner" /> : <Play size={13} />}
             </button>
           </Tooltip>
         )}
@@ -434,12 +392,12 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
           <Tooltip title={status === "stopping" ? "停止中…" : "停止"}>
             <button
               className="icon-btn sm danger"
-              onClick={handleStop}
+              onClick={() => void actions.stop()}
               disabled={stopDisabled}
               aria-label="停止"
-              style={{ color: "var(--red)" }}
+              style={{color: "var(--red)"}}
             >
-              <Stop size={12} />
+              {busyAction === "stop" ? <span className="jb-spinner" /> : <Stop size={12} />}
             </button>
           </Tooltip>
         )}
@@ -447,27 +405,27 @@ function ServiceCardInner({ service, active, onConfig }: Props) {
           <Tooltip title="重启">
             <button
               className="icon-btn sm"
-              onClick={handleRestart}
+              onClick={() => void actions.restart()}
               disabled={actionsDisabled}
               aria-label="重启"
-              style={{ color: "var(--blue)" }}
+              style={{color: "var(--blue)"}}
             >
-              <Restart size={13} />
+              {busyAction === "restart" ? <span className="jb-spinner" /> : <Restart size={13} />}
             </button>
           </Tooltip>
         )}
-        <Dropdown menu={{ items: menuItems }} trigger={["click"]}>
+        <Dropdown menu={{items: menuItems}} trigger={["click"]}>
           <button className="icon-btn sm" aria-label="更多">
             <More size={14} />
           </button>
         </Dropdown>
       </div>
 
-      <JvmDiagModal
-        open={diagOpen}
-        service={service}
-        onClose={() => setDiagOpen(false)}
-      />
+      {ctxMenu && (
+        <ContextMenu menu={ctxMenu} items={menuItems} onClose={() => setCtxMenu(null)} />
+      )}
+
+      <JvmDiagModal open={diagOpen} service={service} onClose={() => setDiagOpen(false)} />
     </div>
   );
 }

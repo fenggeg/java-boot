@@ -1,18 +1,51 @@
 /* ========================================================
-   TopBar — solid bar + hairline (engineering minimal)
+   TopBar — 实色栏 + 极光渐变发丝底线
    ======================================================== */
 .topbar {
   display: flex;
   align-items: center;
   gap: 16px;
   padding: 0 12px;
-  height: 44px;
+  height: 46px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   position: relative;
   z-index: 10;
-  animation: fade-in 0.12s var(--ease-out) both;
+  animation: fade-in var(--dur-fast) var(--ease-out) both;
+}
+
+/* 极光渐变发丝线：品牌识别 */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--grad-brand);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 14px;
+  border-right: 1px solid var(--border);
+  margin-right: 2px;
+}
+
+.topbar-brand-name {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+  background: var(--grad-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  white-space: nowrap;
 }
 
 .topbar-stats {
@@ -25,7 +58,7 @@
   cursor: default;
 }
 
-/* 窗口控制（自定义标题栏）— 实色，与顶栏一致 */
+/* 窗口控制（自定义标题栏） */
 .window-controls {
   display: flex;
   align-items: center;
@@ -45,7 +78,9 @@
   color: var(--text-3);
   border-radius: var(--r-sm);
   cursor: pointer;
-  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .win-btn:hover {
@@ -60,11 +95,7 @@
 .win-btn.close:hover {
   background: var(--red);
   color: #ffffff;
-}
-
-[data-theme="dark"] .win-btn.close:hover {
-  background: var(--red);
-  color: #ffffff;
+  box-shadow: var(--glow-red);
 }
 
 /* ========================================================
@@ -170,11 +201,28 @@
   font-weight: 600;
 }
 
+/* 可点击统计项（异常直达） */
+.stat-item.clickable {
+  cursor: pointer;
+  padding: 3px 8px;
+  margin: -3px -8px;
+  border-radius: var(--r-sm);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.stat-item.clickable:hover {
+  background: var(--red-soft);
+}
+
 .stat-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   display: inline-block;
+}
+
+.stat-dot.live {
+  animation: pulse-live 1.8s ease-in-out infinite;
 }
 
 .topbar-actions {

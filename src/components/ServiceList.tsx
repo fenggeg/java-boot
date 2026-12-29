@@ -14,7 +14,7 @@ import AddProjectModal from "./AddProjectModal";
 import DependencyGraphModal from "./DependencyGraphModal";
 import ProjectGroup, {ServiceRow} from "./ProjectGroup";
 import type {Project, Service} from "../types";
-import {isBusyStatus} from "../types";
+import {STATUS_META, isBusyStatus} from "../types";
 
 interface Props {
   onAddProject: () => void;
@@ -29,6 +29,7 @@ export default function ServiceList({ onAddProject, onAddService, onConfigServic
   const services = useStore((s) => s.services);
   const runtimes = useStore((s) => s.runtimes);
   const refreshServices = useStore((s) => s.refreshServices);
+  const selectService = useStore((s) => s.selectService);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
       const saved = localStorage.getItem("jb_collapsed_groups");
@@ -41,7 +42,7 @@ export default function ServiceList({ onAddProject, onAddService, onConfigServic
   const [rescanProject, setRescanProject] = useState<Project | null>(null);
   const [graphProject, setGraphProject] = useState<Project | null>(null);
 
-  // 仅显示有服务运行的项目（持久化到 localStorage）
+  // 仅显示有活跃服务（运行/启动/停止中）的项目（持久化到 localStorage）
   const [runningOnly, setRunningOnly] = useState<boolean>(() => {
     return localStorage.getItem("javaboot:runningOnly") === "1";
   });
@@ -145,6 +146,10 @@ export default function ServiceList({ onAddProject, onAddService, onConfigServic
   ];
 
   if (sidebarCollapsed) {
+    // 折叠窄条：展开按钮 + 活跃服务状态点（点击展开并直达该服务日志）
+    const activeServices = services.filter((s) =>
+      isBusyStatus(runtimes[s.id]?.status ?? "stopped")
+    );
     return (
       <div className="sidebar sidebar-collapsed">
         <Tooltip title="展开侧边栏" placement="right">
@@ -156,6 +161,30 @@ export default function ServiceList({ onAddProject, onAddService, onConfigServic
             <ChevronLeft size={16} style={{ transform: "rotate(180deg)" }} />
           </button>
         </Tooltip>
+        {activeServices.length > 0 && (
+          <div className="collapsed-dots">
+            {activeServices.slice(0, 24).map((s) => {
+              const meta = STATUS_META[runtimes[s.id]?.status ?? "stopped"];
+              return (
+                <Tooltip key={s.id} title={`${s.name} · ${meta.label}`} placement="right">
+                  <button
+                    className="collapsed-dot-btn"
+                    aria-label={`${s.name}，${meta.label}，点击展开并查看日志`}
+                    onClick={() => {
+                      onToggleSidebar();
+                      selectService(s.id);
+                    }}
+                  >
+                    <span
+                      className={`status-node ${meta.live ? "live" : ""}`}
+                      style={{ background: meta.dot, color: meta.dot }}
+                    />
+                  </button>
+                </Tooltip>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }
@@ -178,12 +207,12 @@ export default function ServiceList({ onAddProject, onAddService, onConfigServic
           </Button>
         </Dropdown>
         <Tooltip
-          title={runningOnly ? "当前：仅显示运行中的项目" : "当前：显示全部项目"}
+          title={runningOnly ? "当前：仅显示活跃项目（运行/启动/停止中）" : "当前：显示全部项目"}
         >
           <button
             className={`icon-btn sm ${runningOnly ? "accent" : ""}`}
             onClick={toggleRunningOnly}
-            aria-label="筛选运行中的项目"
+            aria-label="筛选活跃项目"
             aria-pressed={runningOnly}
           >
             <Filter size={14} />
@@ -210,15 +239,16 @@ export default function ServiceList({ onAddProject, onAddService, onConfigServic
         ) : runningOnly && visibleProjects.length === 0 && visibleUngrouped.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="没有正在运行服务的项目"
+            description="没有活跃服务的项目"
             style={{ marginTop: 60 }}
           />
         ) : (
           <>
-            {visibleProjects.map((p) => (
+            {visibleProjects.map((p, i) => (
               <ProjectGroup
                 key={p.id}
                 project={p}
+                hueIndex={i}
                 collapsed={!!collapsed[p.id]}
                 onToggleCollapse={() => toggleCollapse(p.id)}
                 onConfigService={onConfigService}

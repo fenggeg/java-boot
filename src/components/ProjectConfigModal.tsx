@@ -27,6 +27,16 @@ export default function ProjectConfigModal({
   const [envVars, setEnvVars] = useState<EnvVarEntry[]>([]);
   const [saving, setSaving] = useState(false);
   const isOpen = !!project;
+  const javaHomeValue = Form.useWatch("java_home", form) as string | undefined;
+
+  // 配置的 JDK 路径不在已检测列表中：可能已失效（如 scoop 升级清理了旧版本目录）。
+  // 启动时后端会自动修复/同版本回退并在服务日志说明，这里提前给出可见提示。
+  const jdkStale =
+    !!javaHomeValue?.trim() &&
+    jdks.length > 0 &&
+    !jdks.some(
+      (j) => j.path.toLowerCase() === javaHomeValue.trim().toLowerCase()
+    );
 
   useEffect(() => {
     if (project) {
@@ -147,7 +157,11 @@ export default function ProjectConfigModal({
           name="java_home"
           tooltip="该项目下所有服务使用的 JDK，留空则用系统 JAVA_HOME"
           extra={
-            jdks.length > 0 ? (
+            jdkStale ? (
+              <Text type="warning" style={{ fontSize: 11 }}>
+                该路径未在已检测 JDK 中找到（可能已失效）。启动时将自动修复或按主版本回退，并在服务日志中说明；建议重新选择。
+              </Text>
+            ) : jdks.length > 0 ? (
               <Text type="secondary" style={{ fontSize: 11 }}>
                 检测到 {jdks.length} 个已安装 JDK
               </Text>

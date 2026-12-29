@@ -48,19 +48,22 @@ export default function LogViewer({ serviceId }: Props) {
 
   const closeLogContextMenu = useCallback(() => setLogContextMenu(null), []);
 
-  // 编译搜索正则
-  const searchRegex = useMemo<RegExp | null>(() => {
-    if (!search.trim()) return null;
+  // 编译搜索正则；正则模式下非法表达式显式报错，不再静默退化
+  const { regex: searchRegex, invalid: regexInvalid } = useMemo<{
+    regex: RegExp | null;
+    invalid: boolean;
+  }>(() => {
+    if (!search.trim()) return { regex: null, invalid: false };
     if (useRegex) {
       try {
-        return new RegExp(search, "gi");
+        return { regex: new RegExp(search, "gi"), invalid: false };
       } catch {
-        return null; // 正则无效时静默退化为无高亮
+        return { regex: null, invalid: true };
       }
     }
     // 转义正则特殊字符
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(escaped, "gi");
+    return { regex: new RegExp(escaped, "gi"), invalid: false };
   }, [search, useRegex]);
 
   const allLines = logs?.lines ?? [];
@@ -288,11 +291,18 @@ export default function LogViewer({ serviceId }: Props) {
           size="small"
           allowClear
           data-log-search="1"
+          status={regexInvalid ? "error" : undefined}
           prefix={<Search size={13} style={{ color: "var(--text-3)" }} />}
           placeholder={useRegex ? "正则搜索..." : "搜索日志..."}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          onPressEnter={() => jumpToMatch(matchIdx + 1)}
+          onPressEnter={(e) => jumpToMatch(matchIdx + (e.shiftKey ? -1 : 1))}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setSearch("");
+              e.currentTarget.blur();
+            }
+          }}
           style={{ width: 200 }}
           suffix={
             <Tooltip title={useRegex ? "切换为普通搜索" : "切换为正则搜索"}>
@@ -333,7 +343,12 @@ export default function LogViewer({ serviceId }: Props) {
             </Tooltip>
           </div>
         )}
-        {search && matchCount === 0 && (
+        {regexInvalid && (
+          <Tooltip title="正则表达式无效，请检查语法（当前不过滤、不高亮）">
+            <span className="toolbar-count error">正则无效</span>
+          </Tooltip>
+        )}
+        {!regexInvalid && search && matchCount === 0 && (
           <span className="toolbar-count" style={{ color: "var(--text-4)" }}>
             无匹配
           </span>

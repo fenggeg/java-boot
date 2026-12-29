@@ -3,6 +3,8 @@ import {App, Button, Modal, Segmented, Tooltip} from "antd";
 import {Activity, Copy} from "./Icons";
 import * as api from "../api";
 import type {JvmDiagResult, JvmDiagTool, Service} from "../types";
+import JvmDiagCharts from "./JvmCharts";
+import {hasChartView} from "../utils/jvmParse";
 
 interface Props {
   open: boolean;
@@ -10,12 +12,12 @@ interface Props {
   onClose: () => void;
 }
 
-const TOOL_OPTIONS: { label: string; value: JvmDiagTool }[] = [
-  { label: "线程转储", value: "thread_dump" },
-  { label: "堆直方图", value: "jmap_histo" },
-  { label: "GC 直方图", value: "jcmd_gc" },
-  { label: "JVM 参数", value: "jcmd_vm" },
-  { label: "系统属性", value: "jinfo_sysprops" },
+const TOOL_OPTIONS: {label: string; value: JvmDiagTool}[] = [
+  {label: "线程转储", value: "thread_dump"},
+  {label: "堆直方图", value: "jmap_histo"},
+  {label: "GC 直方图", value: "jcmd_gc"},
+  {label: "JVM 参数", value: "jcmd_vm"},
+  {label: "系统属性", value: "jinfo_sysprops"},
 ];
 
 const TOOL_HINT: Record<JvmDiagTool, string> = {
@@ -26,16 +28,26 @@ const TOOL_HINT: Record<JvmDiagTool, string> = {
   jinfo_sysprops: "jinfo -sysprops：系统属性全量输出",
 };
 
-/** JVM 诊断弹窗：对运行中服务执行 jstack/jmap/jcmd，输出独立展示不进业务日志 */
-export default function JvmDiagModal({ open, service, onClose }: Props) {
-  const { message } = App.useApp();
+/**
+ * JVM 诊断弹窗：对运行中服务执行 jstack/jmap/jcmd/jinfo。
+ * 默认图表视图（线程状态环图 / 内存 Top 条形图 / 内存配置 / 属性表），
+ * 可切换原始输出；输出独立展示不进业务日志。
+ */
+export default function JvmDiagModal({open, service, onClose}: Props) {
+  const {message} = App.useApp();
   const [tool, setTool] = useState<JvmDiagTool>("thread_dump");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<JvmDiagResult | null>(null);
+  // 记录执行时的工具（结果与工具选择器可能不同步）
+  const [execTool, setExecTool] = useState<JvmDiagTool>("thread_dump");
+  const [view, setView] = useState<"chart" | "raw">("chart");
 
   // 打开时重置上次结果
   useEffect(() => {
-    if (open) setResult(null);
+    if (open) {
+      setResult(null);
+      setView("chart");
+    }
   }, [open]);
 
   const run = useCallback(async () => {
@@ -44,6 +56,9 @@ export default function JvmDiagModal({ open, service, onClose }: Props) {
     try {
       const r = await api.runJvmDiagnostic(service.id, tool);
       setResult(r);
+      setExecTool(tool);
+      // 可解析则默认图表，否则回退原始输出
+      setView(hasChartView(tool, r.output) ? "chart" : "raw");
     } catch (e) {
       message.error(`JVM 诊断失败: ${api.toErrMsg(e)}`);
     } finally {
@@ -61,14 +76,38 @@ export default function JvmDiagModal({ open, service, onClose }: Props) {
 
   const lineCount = useMemo(
     () => result?.output.split("\n").length ?? 0,
-    [result],
+    [result]
+  );
+
+  const chartable = result ? hasChartView(execTool, result.output) : false;
+
+  const rawView = (
+    <pre
+      style={{
+        maxHeight: 420,
+        overflow: "auto",
+        background: "var(--surface-2)",
+        borderRadius: "var(--r-md)",
+        padding: 12,
+        fontSize: 12,
+        lineHeight: 1.55,
+        margin: 0,
+        fontFamily: "var(--font-mono)",
+        whiteSpace: "pre-wrap",
+        wordBreak: "break-all",
+      }}
+    >
+      {running
+        ? "执行中…（大堆 jmap 可能较慢，超时 60s）"
+        : result?.output ?? "点击「执行」生成诊断输出"}
+    </pre>
   );
 
   return (
     <Modal
       title={
-        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Activity size={14} style={{ color: "var(--blue)" }} />
+        <span style={{display: "flex", alignItems: "center", gap: 8}}>
+          <Activity size={14} style={{color: "var(--blue)"}} />
           JVM 诊断 — {service?.name ?? ""}
         </span>
       }
@@ -78,7 +117,7 @@ export default function JvmDiagModal({ open, service, onClose }: Props) {
       footer={null}
       destroyOnClose
     >
-      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
+      <div style={{display: "flex", gap: 8, alignItems: "center", marginBottom: 12, flexWrap: "wrap"}}>
         <Segmented
           size="small"
           value={tool}
@@ -95,9 +134,20 @@ export default function JvmDiagModal({ open, service, onClose }: Props) {
           执行
         </Button>
         {result && (
-          <Tooltip title="复制全部输出">
-            <Button size="small" icon={<Copy size={12} />} onClick={copyOutput} />
-          </Tooltip>
+          <>
+            <Segmented
+              size="small"
+              value={view}
+              onChange={(v) => setView(v as "chart" | "raw")}
+              options={[
+                {label: "图表", value: "chart", disabled: !chartable},
+                {label: "原始输出", value: "raw"},
+              ]}
+            />
+            <Tooltip title="复制全部输出">
+              <Button size="small" icon={<Copy size={12} />} onClick={copyOutput} />
+            </Tooltip>
+          </>
         )}
       </div>
 
@@ -113,36 +163,18 @@ export default function JvmDiagModal({ open, service, onClose }: Props) {
       </div>
 
       {result && (
-        <div
-          style={{
-            fontSize: 11,
-            color: "var(--text-4)",
-            marginBottom: 6,
-          }}
-        >
+        <div style={{fontSize: 11, color: "var(--text-4)", marginBottom: 6}}>
           {result.toolExe} · pid:{result.pid} · {lineCount} 行
         </div>
       )}
 
-      <pre
-        style={{
-          maxHeight: 420,
-          overflow: "auto",
-          background: "var(--surface-2)",
-          borderRadius: "var(--r-md)",
-          padding: 12,
-          fontSize: 12,
-          lineHeight: 1.55,
-          margin: 0,
-          fontFamily: "var(--font-mono)",
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-all",
-        }}
-      >
-        {running
-          ? "执行中…（大堆 jmap 可能较慢，超时 60s）"
-          : result?.output ?? "点击「执行」生成诊断输出"}
-      </pre>
+      {running || !result || view === "raw" || !chartable ? (
+        rawView
+      ) : (
+        <div style={{maxHeight: 460, overflowY: "auto"}}>
+          <JvmDiagCharts tool={execTool} output={result.output} />
+        </div>
+      )}
     </Modal>
   );
 }
