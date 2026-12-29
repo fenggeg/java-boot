@@ -245,32 +245,179 @@ fn detect_java_home_uncached(java_exe: &str) -> Option<String> {
     None
 }
 
-/// 确定生效的 JAVA_HOME，逐级回退并校验有效性：
-/// 1. 项目配置的 java_home
-/// 2. 系统环境变量 JAVA_HOME
-/// 3. 从 PATH / scoop shims 里的 java.exe 反推真实 home
+/// canonicalize 解析 junction / 符号链接，失败时原样返回
+fn canon_path(raw: &str) -> String {
+    crate::util::canonicalize_clean(Path::new(raw))
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| raw.to_string())
+}
+
+/// 从 JDK 路径推断其主版本号（用于配置失效后的同版本回退）。
 ///
-/// 每个候选都会 canonicalize 解析 junction（scoop current 在 elevated 进程中
-/// 可能无法解析），且要求 bin/java.exe 存在——无效配置直接跳过而不是注入给 mvn。
-pub fn resolve_java_home(cfg: &EnvConfig) -> Option<String> {
-    let candidates = [
-        cfg.java_home.clone(),
-        std::env::var("JAVA_HOME").ok().filter(|s| !s.is_empty()),
-    ];
-    for raw in candidates.into_iter().flatten() {
-        if raw.trim().is_empty() {
+/// 覆盖常见命名：
+/// - scoop 应用名：`temurin17-jdk` / `temurin8-jdk` / `corretto21`
+/// - scoop 版本目录：`17.0.19-10` / `25.0.5-100000002.0` / `8.0.482`
+/// - IDEA 下载目录：`corretto-1.8.0_482` / `corretto-17.0.13` / `ms-21.0.9`
+/// - 常规安装目录：`jdk-17` / `jdk1.8.0_302`
+///
+/// 从路径**末端组件向前**找第一个可解释的数字段；`current` 等无数字组件跳过。
+pub fn infer_major_from_path(raw: &str) -> Option<u32> {
+    let lower = raw.to_lowercase();
+    for comp in lower.split(['\\', '/']).rev() {
+        if comp.is_empty() {
             continue;
         }
-        let resolved = crate::util::canonicalize_clean(Path::new(&raw))
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or(raw);
-        if java_home_valid(&resolved) {
-            return Some(resolved);
+        // JDK 8 的两种写法：1.8.0_302 / corretto-1.8.0_482
+        if comp.contains("1.8") {
+            return Some(8);
         }
-        log::warn!("跳过无效 JAVA_HOME: {}（bin\\java.exe 不存在）", resolved);
+        // 提取第一个连续数字段及其前导字符
+        let bytes = comp.as_bytes();
+        let start = match bytes.iter().position(|b| b.is_ascii_digit()) {
+            Some(i) => i,
+            None => continue,
+        };
+        let end = bytes[start..]
+            .iter()
+            .position(|b| !b.is_ascii_digit())
+            .map(|i| start + i)
+            .unwrap_or(bytes.len());
+        let v: u32 = match comp[start..end].parse() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let prev_alpha = start > 0 && bytes[start - 1].is_ascii_alphabetic();
+        // 名字内嵌数字（temurin17 / jdk8）：8..=40 都可信
+        // 版本目录 / 连字符后数字（17.0.19 / -21.0.9）：9..=40 可信；
+        // 裸 8 仅在带小数点的版本目录（8.0.482）中接受，避免把无关数字 8 当版本
+        if prev_alpha && (8..=40).contains(&v) {
+            return Some(v);
+        }
+        if (9..=40).contains(&v) {
+            return Some(v);
+        }
+        if v == 8 && comp.contains('.') {
+            return Some(8);
+        }
     }
+    None
+}
 
-    // 全部候选无效时反推
+/// 在 scoop app 目录下挑选最新的有效版本目录（无 current 时的回退）
+fn latest_valid_version_dir(app_dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<(Vec<u32>, PathBuf)> = None;
+    for entry in std::fs::read_dir(app_dir).ok()?.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.eq_ignore_ascii_case("current") {
+            continue;
+        }
+        if !java_home_valid(&p.to_string_lossy()) {
+            continue;
+        }
+        let ver: Vec<u32> = name
+            .split(['.', '-', '_'])
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect();
+        if best.as_ref().map_or(true, |(bv, _)| ver > *bv) {
+            best = Some((ver, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// 修复失效的 scoop JDK 路径。
+///
+/// 背景：项目配置可能保存了**版本化目录**（如 `temurin17-jdk\17.0.19-10`），
+/// scoop 升级后旧版本目录被清理，配置即失效。修复策略：
+/// 1. 优先切到同 app 的 `current` 稳定 junction（升级后自动跟随，长期有效）
+/// 2. 无 current 时扫描版本目录，取版本号最大的有效安装
+///
+/// 返回修复后的路径（保留 `current` 原样，不做 canonicalize，避免再次固化版本目录）。
+fn repair_stale_jdk_path(raw: &str) -> Option<String> {
+    let norm = raw.replace('/', "\\");
+    let marker = b"\\scoop\\apps\\";
+    let bytes = norm.as_bytes();
+    let idx = bytes
+        .windows(marker.len())
+        .position(|w| w.eq_ignore_ascii_case(marker))?;
+    let rest = &norm[idx + marker.len()..];
+    let app = rest.split('\\').next().filter(|s| !s.is_empty())?;
+    let app_dir = PathBuf::from(&norm[..idx + marker.len()]).join(app);
+    let current = app_dir.join("current");
+    if java_home_valid(&current.to_string_lossy()) {
+        return Some(current.to_string_lossy().to_string());
+    }
+    latest_valid_version_dir(&app_dir).map(|p| p.to_string_lossy().to_string())
+}
+
+/// 在常见安装位置查找指定主版本的 JDK（配置失效且无法原地修复时的同版本回退）。
+/// 扫描顺序：scoop apps（current 优先）→ `~/.jdks`。
+fn find_same_major_jdk(major: u32) -> Option<String> {
+    let home = std::env::var("USERPROFILE").ok()?;
+    let apps = PathBuf::from(&home).join("scoop").join("apps");
+    if let Ok(entries) = std::fs::read_dir(&apps) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ln = name.to_lowercase();
+            let is_jdk_app = ln.contains("jdk")
+                || ln.contains("temurin")
+                || ln.contains("corretto")
+                || ln.contains("zulu")
+                || ln.contains("liberica")
+                || ln.contains("graalvm")
+                || ln.contains("openjdk");
+            if !is_jdk_app {
+                continue;
+            }
+            let current = p.join("current");
+            let cand = if java_home_valid(&current.to_string_lossy()) {
+                current
+            } else {
+                match latest_valid_version_dir(&p) {
+                    Some(v) => v,
+                    None => continue,
+                }
+            };
+            let cand_str = cand.to_string_lossy().to_string();
+            if infer_major_from_path(&name) == Some(major)
+                || infer_major_from_path(&cand_str) == Some(major)
+            {
+                return Some(cand_str);
+            }
+        }
+    }
+    let jdks = PathBuf::from(&home).join(".jdks");
+    if let Ok(entries) = std::fs::read_dir(&jdks) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let ps = p.to_string_lossy().to_string();
+            if java_home_valid(&ps) && infer_major_from_path(&ps) == Some(major) {
+                return Some(ps);
+            }
+        }
+    }
+    None
+}
+
+/// 系统级 JAVA_HOME 回退：环境变量 → PATH / scoop shims 反推
+fn system_java_home() -> Option<String> {
+    if let Ok(jh) = std::env::var("JAVA_HOME") {
+        if !jh.trim().is_empty() {
+            let resolved = canon_path(&jh);
+            if java_home_valid(&resolved) {
+                return Some(resolved);
+            }
+            log::warn!("跳过无效 JAVA_HOME: {}（bin\\java.exe 不存在）", resolved);
+        }
+    }
     let java_exe = which_java()?;
     let home = detect_java_home_from_java_exe(&java_exe);
     if home.is_none() {
@@ -280,6 +427,98 @@ pub fn resolve_java_home(cfg: &EnvConfig) -> Option<String> {
         );
     }
     home
+}
+
+/// JDK 解析结果：生效路径 + 面向服务日志的说明 + 可回写项目配置的修复路径
+pub struct JavaHomeResolution {
+    pub home: Option<String>,
+    /// 修复 / 回退说明（Some 时调用方应推送到服务日志，让用户看见 JDK 为何变化）
+    pub note: Option<String>,
+    /// 修复后的稳定路径（与项目配置不同，调用方可回写 DB 使配置长期有效）
+    pub repaired: Option<String>,
+}
+
+/// 确定生效的 JAVA_HOME（带修复与说明），逐级回退并校验有效性：
+/// 1. 项目配置的 java_home（失效时先尝试 scoop 稳定路径修复，再按主版本同版本回退）
+/// 2. 系统环境变量 JAVA_HOME
+/// 3. 从 PATH / scoop shims 里的 java.exe 反推真实 home
+///
+/// 每个候选都会 canonicalize 解析 junction（scoop current 在 elevated 进程中
+/// 可能无法解析），且要求 bin/java.exe 存在——无效配置直接跳过而不是注入给 mvn。
+///
+/// **跨主版本回退必须显式告知**：项目需要 JDK 8/17 而系统默认是 25 时，
+/// 静默回退会让 Maven 以错误版本编译（invalid target release / Lombok 崩溃等），
+/// 表现为「经常性启动失败」。note 会推送到服务日志，repaired 供回写项目配置。
+pub fn resolve_java_home_ex(cfg: &EnvConfig) -> JavaHomeResolution {
+    let configured = cfg
+        .java_home
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(raw) = configured {
+        let resolved = canon_path(raw);
+        if java_home_valid(&resolved) {
+            return JavaHomeResolution { home: Some(resolved), note: None, repaired: None };
+        }
+        // 配置失效：优先修复 scoop 版本化路径 → current 稳定路径
+        if let Some(fixed) = repair_stale_jdk_path(raw) {
+            let fixed_resolved = canon_path(&fixed);
+            if java_home_valid(&fixed_resolved) {
+                log::info!("JDK 配置自动修复: {} -> {}", raw, fixed);
+                return JavaHomeResolution {
+                    home: Some(fixed_resolved),
+                    note: Some(format!(
+                        "配置的 JDK 路径已失效（{}，可能因 scoop 升级清理了旧版本目录），已自动修复为稳定路径: {}",
+                        raw, fixed
+                    )),
+                    repaired: Some(fixed),
+                };
+            }
+        }
+        // 无法原地修复：按配置路径推断的主版本找同版本 JDK，避免跨版本静默回退
+        if let Some(major) = infer_major_from_path(raw) {
+            if let Some(alt) = find_same_major_jdk(major) {
+                let alt_resolved = canon_path(&alt);
+                if java_home_valid(&alt_resolved) {
+                    log::info!("JDK 配置失效，同主版本回退: {} -> {}", raw, alt);
+                    return JavaHomeResolution {
+                        home: Some(alt_resolved),
+                        note: Some(format!(
+                            "配置的 JDK 已失效（{}），已按主版本 {} 回退到: {}。建议在项目配置中重新选择 JDK。",
+                            raw, major, alt
+                        )),
+                        repaired: Some(alt),
+                    };
+                }
+            }
+        }
+        log::warn!("跳过无效 JAVA_HOME: {}（bin\\java.exe 不存在）", resolved);
+        // 最后才回退系统默认，并明确警告版本可能不符
+        return match system_java_home() {
+            Some(home) => JavaHomeResolution {
+                home: Some(home.clone()),
+                note: Some(format!(
+                    "配置的 JDK 已失效（{}）且未找到同主版本 JDK，回退系统默认: {}。若编译失败请在项目配置中重新选择 JDK。",
+                    raw, home
+                )),
+                repaired: None,
+            },
+            None => JavaHomeResolution {
+                home: None,
+                note: Some(format!("配置的 JDK 已失效（{}），且系统无可用 JDK。", raw)),
+                repaired: None,
+            },
+        };
+    }
+
+    // 未配置项目 JDK：沿用系统默认（静默，与旧行为一致）
+    JavaHomeResolution { home: system_java_home(), note: None, repaired: None }
+}
+
+/// 确定生效的 JAVA_HOME（兼容入口）：只要路径，修复/回退说明见 [`resolve_java_home_ex`]
+pub fn resolve_java_home(cfg: &EnvConfig) -> Option<String> {
+    resolve_java_home_ex(cfg).home
 }
 
 /// 检测 Java 主版本号（如 8, 11, 17, 21）。
@@ -726,5 +965,52 @@ mod tests {
         assert_eq!(program, "mvn");
         assert_eq!(args, vec!["-s", "C:/settings/custom.xml"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn infer_major_covers_common_jdk_layouts() {
+        let cases = [
+            (r"C:\Users\x\scoop\apps\temurin17-jdk\17.0.19-10", Some(17)),
+            (r"C:\Users\x\scoop\apps\temurin17-jdk\current", Some(17)),
+            (r"C:\Users\x\scoop\apps\temurin8-jdk\current", Some(8)),
+            (r"C:\Users\x\scoop\apps\temurin25-jdk\25.0.5-100000002.0", Some(25)),
+            (r"C:\Users\x\.jdks\corretto-1.8.0_482", Some(8)),
+            (r"C:\Users\x\.jdks\corretto-17.0.13", Some(17)),
+            (r"C:\Users\x\.jdks\ms-21.0.9", Some(21)),
+            (r"C:\Program Files\Java\jdk-17", Some(17)),
+            (r"C:\Program Files\Java\jdk1.8.0_302", Some(8)),
+            (r"C:\Program Files\Eclipse Adoptium\jdk-21.0.5.11-hotspot", Some(21)),
+            (r"C:\Users\x\scoop\apps\temurin8-jdk\8.0.482", Some(8)),
+            (r"C:\some\path\without\digits", None),
+        ];
+        for (path, want) in cases {
+            assert_eq!(infer_major_from_path(path), want, "path = {path}");
+        }
+    }
+
+    #[test]
+    fn repair_stale_scoop_path_prefers_current_then_latest_version() {
+        let base = temp_project_dir("scoop-repair");
+        let app = base.join("scoop").join("apps").join("temurin17-jdk");
+        // 模拟升级后的新版本目录（旧版本目录已被 scoop 清理）
+        let new_ver = app.join("17.0.20-101");
+        std::fs::create_dir_all(new_ver.join("bin")).unwrap();
+        std::fs::write(new_ver.join("bin").join("java.exe"), b"fake").unwrap();
+        let stale = app.join("17.0.19-10").to_string_lossy().to_string();
+
+        // 无 current：回退到最新有效版本目录
+        let fixed = repair_stale_jdk_path(&stale).expect("应修复到版本目录");
+        assert!(fixed.ends_with("17.0.20-101"), "fixed = {fixed}");
+
+        // 有 current：优先稳定 junction（保留 current 原样，不固化版本目录）
+        let current = app.join("current");
+        std::fs::create_dir_all(current.join("bin")).unwrap();
+        std::fs::write(current.join("bin").join("java.exe"), b"fake").unwrap();
+        let fixed = repair_stale_jdk_path(&stale).expect("应修复到 current");
+        assert!(fixed.ends_with("current"), "fixed = {fixed}");
+
+        // 非 scoop 路径不修复
+        assert!(repair_stale_jdk_path(r"C:\Program Files\Java\jdk-17").is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -57,7 +57,7 @@ use super::build::{
 };
 use super::env::{
     detect_java_major_version, inject_env, preflight_check, resolve_env_config,
-    resolve_java_home, resolve_maven_cmd, EnvConfig,
+    resolve_java_home_ex, resolve_maven_cmd, EnvConfig,
 };
 use super::job::JobObject;
 use super::log_pipe::{check_failed, check_started, emit_log_raw, extract_service_ports, LogSource};

@@ -434,14 +434,30 @@ impl ProcessManager {
                 let env_cfg = resolve_env_config(&service_for_env)?;
                 let (program, base_args) = resolve_maven_cmd(&working_dir, &env_cfg);
                 preflight_check(&env_cfg, &working_dir, &program)?;
-                let java_home = resolve_java_home(&env_cfg);
-                AppResult::Ok((working_dir, env_cfg, program, base_args, java_home))
+                let resolution = resolve_java_home_ex(&env_cfg);
+                AppResult::Ok((working_dir, env_cfg, program, base_args, resolution))
             })
             .await
             .map_err(|e| AppError::Process(format!("环境解析任务失败: {}", e)))
             // 展平双层 Result（join 失败 / 业务失败统一走 try_cleanup 清理）
             .and_then(|inner| inner);
-        let (working_dir, env_cfg, program, base_args, java_home) = try_cleanup!(env_res);
+        let (working_dir, env_cfg, program, base_args, jdk_resolution) = try_cleanup!(env_res);
+        let java_home = jdk_resolution.home;
+        // JDK 修复 / 回退说明推送到服务日志：让用户看见 JDK 为何与配置不同，
+        // 避免「配置了 17 却用系统默认 25 编译失败」这类问题被静默掩盖
+        if let Some(note) = &jdk_resolution.note {
+            Self::emit_log(&app, &service.id, LogSource::Mvn, &format!("[javaboot] {}", note));
+        }
+        // 修复后的稳定路径回写项目配置（scoop current 随升级自动跟随，长期有效）
+        if let (Some(fixed), Some(pid)) = (&jdk_resolution.repaired, &service.project_id) {
+            match db::update_project_env(pid, Some(Some(fixed.as_str())), None, None, None) {
+                Ok(()) => Self::emit_log(
+                    &app, &service.id, LogSource::Mvn,
+                    &format!("[javaboot] 项目 JDK 配置已自动更新为: {}", fixed),
+                ),
+                Err(e) => log::warn!("回写 JDK 修复配置失败 (项目 {}): {}", pid, e),
+            }
+        }
         crate::process::waterfall::mark(&service.id, "env");
 
         // 输出实际生效的 JAVA_HOME，便于排查 "JAVA_HOME is not defined correctly" 类问题
