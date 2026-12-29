@@ -316,7 +316,7 @@ export default function SettingsDrawer({ open, onClose }: Props) {
         <Divider orientation="left">运行数据</Divider>
         <Form.Item
           label="软件生成数据"
-          tooltip="daemon 为运行的服务生成的日志镜像与 spec 快照，存放在软件自身数据目录（不再写入您的项目目录）。服务运行中可能处于占用状态，无法即时清除。"
+          tooltip="软件为运行服务生成的日志镜像与 spec 快照（daemon 托管与本地托管均会写入），存放在软件自身数据目录（不再写入您的项目目录）。服务运行中可能处于占用状态，无法即时清除。"
         >
           <Text type="secondary">
             {runData

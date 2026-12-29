@@ -189,12 +189,8 @@ fn write_line(f: &mut std::fs::File, body: &str) -> std::io::Result<()> {
     f.write_all(b"\n")
 }
 
-/// 镜像仅用于展示，去掉换行等会导致多行的字符。
-pub fn sanitize(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
-        .collect()
-}
+/// 镜像仅用于展示，去掉换行等会导致多行的字符（与 launcher 本地镜像同源）。
+pub use jb_core::run_paths::sanitize;
 
 // ---- 供其他模块便捷使用 ----
 

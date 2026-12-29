@@ -201,6 +201,7 @@ impl ProcessManager {
         kill_token: Arc<AtomicBool>,
         working_dir: &Path,
         daemon_launch: Option<crate::process::delegate::Launch>,
+        redacted_argv: &[String],
     ) -> AppResult<()> {
         // daemon 就绪门控：确保 daemon 已握手后再决定托管归属，避免「daemon 尚未
         // 就绪时启动服务」被静默回退到本地路径，导致同一批服务托管归属不一致。
@@ -290,6 +291,11 @@ impl ProcessManager {
             let _ = db::clear_run_pid(&service.id);
             AppError::Process(format!("Job Object 创建失败: {}", e))
         })?;
+        // 本地托管也写运行期产物（日志镜像 + spec 快照）：此前仅 daemon 托管写，
+        // 本地模式（@argfile 超长命令行等）不写任何文件，导致「软件生成数据」恒为空。
+        // 目录布局与 daemon 同源（jb_core::run_paths），统一统计/清除/保留期回收。
+        let mirror = crate::process::mirror::open(&working_dir.to_string_lossy(), &service.name);
+        crate::process::mirror::write_spec(&working_dir.to_string_lossy(), service, pid, redacted_argv);
         #[cfg(windows)]
         {
             use windows::Win32::Foundation::HANDLE;
@@ -299,7 +305,7 @@ impl ProcessManager {
                     self.set_pid(&app, &service.id, pid);
                     let stdout = child.stdout.take();
                     let stderr = child.stderr.take();
-                    Self::spawn_log_reader(app.clone(), service.id.clone(), stdout, stderr);
+                    Self::spawn_log_reader(app.clone(), service.id.clone(), stdout, stderr, mirror.clone());
                     let app_c = app.clone();
                     let sid_c = service.id.clone();
                     let pid_c = pid;
@@ -329,7 +335,7 @@ impl ProcessManager {
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        Self::spawn_log_reader(app.clone(), service.id.clone(), stdout, stderr);
+        Self::spawn_log_reader(app.clone(), service.id.clone(), stdout, stderr, mirror);
 
         let app3 = app.clone();
         let sid3 = service.id.clone();
@@ -866,23 +872,27 @@ impl ProcessManager {
         crate::process::waterfall::mark(&service.id, "spawn");
 
         self.spawn_and_monitor(
-            &app, &service, cmd, kill_token, &working_dir, daemon_launch,
+            &app, &service, cmd, kill_token, &working_dir, daemon_launch, &redacted_args,
         ).await
     }
 
-    /// stdout / stderr 分别读取，不再合并 & 不再滑窗去重
+    /// stdout / stderr 分别读取，不再合并 & 不再滑窗去重；
+    /// 同时把正文追加到本地日志镜像（与 daemon 镜像同目录同格式）。
     fn spawn_log_reader(
         app: AppHandle,
         service_id: String,
         stdout: Option<tokio::process::ChildStdout>,
         stderr: Option<tokio::process::ChildStderr>,
+        mirror: crate::process::mirror::SharedMirror,
     ) {
         if let Some(out) = stdout {
             let app_c = app.clone();
             let sid_c = service_id.clone();
+            let mirror_c = mirror.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(out).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
+                    crate::process::mirror::write_line(&mirror_c, &line);
                     Self::emit_log(&app_c, &sid_c, LogSource::App, &line);
                     if check_started(&line) {
                         // 从 Spring Boot 启动日志中解析 HTTP 服务端口，覆盖噪声端口
@@ -901,6 +911,7 @@ impl ProcessManager {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(err).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
+                    crate::process::mirror::write_line(&mirror, &line);
                     Self::emit_log(&app, &service_id, LogSource::App, &line);
                     if check_failed(&line) {
                         get_manager().set_status(&app, &service_id, ServiceStatus::Error);

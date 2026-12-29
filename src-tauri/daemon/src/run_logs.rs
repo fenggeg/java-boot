@@ -6,36 +6,14 @@
 //! 现统一改写到 launcher 数据目录：
 //! `<data>/javaboot-launcher/run/<working_dir 稳定哈希>/`
 //!
+//! 路径布局的单一事实来源在 `jb_core::run_paths`（launcher 本地托管模式写同类文件）。
+//!
 //! 说明：
-//! - 用 FNV-1a 稳定哈希分目录（不能用 `DefaultHasher`，其种子每次进程不同，
-//!   跨 daemon 重启会散落到不同目录）。
 //! - 日志具有累积性，需按保留期清理（见 [`prune_old`]）。
 
-use std::path::PathBuf;
 use std::time::SystemTime;
 
-/// launcher 数据目录下运行期产物的根目录。
-pub fn run_root() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("javaboot-launcher")
-        .join("run")
-}
-
-/// 某服务（按 working_dir）的运行期产物目录。
-pub fn run_log_dir(working_dir: &str) -> PathBuf {
-    run_root().join(format!("{:016x}", fnv1a(working_dir)))
-}
-
-/// 稳定哈希：跨进程可复现。
-fn fnv1a(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325; // FNV-1a offset basis
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3); // FNV-1a prime
-    }
-    h
-}
+pub use jb_core::run_paths::{run_log_dir, run_root};
 
 /// 删除 `run_root()` 下超过保留期（天）的日志镜像 / spec 文件；文件删空的目录一并移除。
 ///

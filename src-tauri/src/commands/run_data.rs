@@ -2,16 +2,13 @@
 use std::path::PathBuf;
 
 // ============================ 运行数据清理 ============================
-// 软件在**自身数据目录**生成的运行期数据（daemon 日志镜像 + spec 快照）：
-// `<data_dir>/javaboot-launcher/run/`。这些不再写入用户项目，但会随使用累积，
-// 提供查询占用与一键清除，供用户手动释放。
+// 软件在**自身数据目录**生成的运行期数据（日志镜像 + spec 快照，daemon 托管与
+// 本地托管均会写入）：`<data_dir>/javaboot-launcher/run/`。这些不再写入用户项目，
+// 但会随使用累积，提供查询占用与一键清除，供用户手动释放。
 
-/// 软件数据目录下运行期数据根目录（与 daemon `run_logs::run_root` 保持一致）。
+/// 软件数据目录下运行期数据根目录（与 daemon / 本地镜像同源：`jb_core::run_paths`）。
 fn run_data_root() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("javaboot-launcher")
-        .join("run")
+    jb_core::run_paths::run_root()
 }
 
 /// 统计 / 清除运行数据的结果。
