@@ -5,7 +5,13 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.28.0...HEAD)
+## [Unreleased](https://github.com/fenggeg/java-boot/compare/v0.28.1...HEAD)
+
+## [0.28.1] - 2026-12-29
+
+### 修复
+
+- **「软件生成数据」恒为空**：日志镜像与 spec 快照此前仅 daemon 托管模式写入；本地托管服务（classpath 超长走 @argfile、daemon 未就绪降级等）不写任何运行期文件，设置统计恒为 0 且清除按钮永久禁用。现本地托管由 launcher 写同目录同格式的日志镜像与脱敏 spec 快照（`.spec-local-<pid>.json`），写入失败仅告警不影响启动；路径逻辑收敛为 `jb_core::run_paths` 单一来源（消除 daemon/launcher 三处复制）；统计 / 一键清除 / 保留期回收覆盖两种托管模式。仅对新启动的服务生效
 
 ## [0.28.0] - 2026-12-29
 
