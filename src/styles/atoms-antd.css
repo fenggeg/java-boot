@@ -5,8 +5,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: var(--r-sm);
   background: transparent;
@@ -28,17 +28,17 @@
 
 .icon-btn.danger:hover {
   color: var(--red);
-  background: var(--red-glow);
+  background: var(--red-soft);
 }
 
 .icon-btn.accent:hover {
   color: var(--blue);
-  background: var(--blue-glow);
+  background: var(--blue-soft);
 }
 
 .icon-btn.sm {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
 }
 
 /* ========================================================
@@ -99,42 +99,52 @@
   color: var(--text) !important;
 }
 
-.ant-btn-dangerous {
+/* 危险描边按钮 — 红字红描边，hover 淡红底（不含 text/link 型） */
+.ant-btn-dangerous:not(.ant-btn-text):not(.ant-btn-link) {
   color: var(--red) !important;
-  border-color: rgba(255, 59, 48, 0.3) !important;
-  background: rgba(255, 59, 48, 0.06) !important;
+  border-color: var(--red) !important;
+  background: var(--surface) !important;
 }
 
-.ant-btn-dangerous:hover {
-  background: rgba(255, 59, 48, 0.12) !important;
-  border-color: rgba(255, 59, 48, 0.45) !important;
+.ant-btn-dangerous:not(.ant-btn-text):not(.ant-btn-link):hover {
+  background: var(--red-soft) !important;
+  border-color: var(--red) !important;
 }
 
-/* 实心危险主按钮（Popconfirm 确认键等）— Apple 红，与主色系同一套阴影语言 */
+.ant-btn-text.ant-btn-dangerous,
+.ant-btn-link.ant-btn-dangerous {
+  color: var(--red) !important;
+  background: transparent !important;
+}
+
+.ant-btn-text.ant-btn-dangerous:hover,
+.ant-btn-link.ant-btn-dangerous:hover {
+  background: var(--red-soft) !important;
+}
+
+/* 实心危险主按钮（Popconfirm 确认键等）— 扁平实底红，无投影无位移 */
 .ant-btn-primary.ant-btn-dangerous {
   background: var(--red) !important;
   border-color: var(--red) !important;
   color: #ffffff !important;
-  box-shadow: 0 1px 2px rgba(255, 59, 48, 0.25),
-    0 4px 12px rgba(255, 59, 48, 0.2) !important;
+  box-shadow: none !important;
 }
 
 .ant-btn-primary.ant-btn-dangerous:hover:not(:disabled) {
-  background: #ff5147 !important;
-  border-color: #ff5147 !important;
-  transform: translateY(-1px);
-  box-shadow: 0 2px 4px rgba(255, 59, 48, 0.3),
-    0 8px 18px rgba(255, 59, 48, 0.28) !important;
+  background: var(--red-hover) !important;
+  border-color: var(--red-hover) !important;
+  transform: none;
+  box-shadow: none !important;
 }
 
 .ant-btn-primary.ant-btn-dangerous:active:not(:disabled) {
-  background: #e0332a !important;
-  border-color: #e0332a !important;
-  transform: translateY(0) scale(0.98);
+  background: var(--red-pressed) !important;
+  border-color: var(--red-pressed) !important;
+  transform: none;
 }
 
 .ant-btn-primary.ant-btn-dangerous:disabled {
-  background: rgba(0, 0, 0, 0.06) !important;
+  background: var(--surface-3) !important;
   color: var(--text-4) !important;
   border-color: transparent !important;
   box-shadow: none !important;
@@ -150,36 +160,36 @@
   font-size: 13px !important;
   font-weight: 500 !important;
   letter-spacing: -0.01em;
-  padding: 6px 14px !important;
+  padding: 6px 12px !important;
   margin: 0 !important;
-  transition: all 0.18s var(--ease);
+  transition: all 0.12s var(--ease);
   position: relative;
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab:hover {
   color: var(--text) !important;
-  background: rgba(0, 0, 0, 0.03) !important;
+  background: var(--surface-2) !important;
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active {
   background: transparent !important;
-  color: var(--blue) !important;
+  color: var(--text) !important;
   border-color: transparent !important;
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active::after {
   content: "";
   position: absolute;
-  left: 10px;
-  right: 10px;
+  left: 12px;
+  right: 12px;
   bottom: 0;
   height: 2px;
   border-radius: var(--r-pill);
-  background: var(--blue);
+  background: var(--text);
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
-  color: var(--blue) !important;
+  color: var(--text) !important;
 }
 
 .ant-tabs-card > .ant-tabs-nav .ant-tabs-tab .ant-tabs-tab-remove {
@@ -194,9 +204,9 @@
   display: none !important;
 }
 
-/* Segmented — Apple segmented control */
+/* Segmented — 扁平：track surface-2，选中项 surface + 1px 边框，无阴影 */
 .ant-segmented {
-  background: rgba(0, 0, 0, 0.05) !important;
+  background: var(--surface-2) !important;
   border-radius: var(--r-sm) !important;
   padding: 2px !important;
   border: none !important;
@@ -209,7 +219,7 @@
   font-weight: 500 !important;
   letter-spacing: -0.01em;
   border-radius: var(--r-sm) !important;
-  transition: color 0.18s var(--ease);
+  transition: color 0.12s var(--ease);
 }
 
 .ant-segmented-item-selected {
@@ -217,9 +227,10 @@
 }
 
 .ant-segmented-thumb {
-  background: #ffffff !important;
+  background: var(--surface) !important;
   border-radius: var(--r-sm) !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04) !important;
+  border: 1px solid var(--border);
+  box-shadow: none !important;
 }
 
 /* Input */
@@ -232,7 +243,7 @@
   color: var(--text) !important;
   border-radius: var(--r-md) !important;
   font-family: var(--font-sans) !important;
-  transition: all 0.18s var(--ease) !important;
+  transition: all 0.12s var(--ease) !important;
 }
 
 .ant-input:hover,
@@ -246,7 +257,7 @@
 .ant-input-number-focused {
   border-color: var(--blue) !important;
   box-shadow: var(--shadow-focus) !important;
-  background: #ffffff !important;
+  background: var(--surface) !important;
 }
 
 .ant-input::placeholder {
@@ -257,7 +268,7 @@
   background: transparent !important;
 }
 
-/* Modal — Apple sheet: rounded, soft shadow, slide up */
+/* Modal / Drawer — 实色面板 + 发丝线 + 轻浮层阴影 */
 .ant-modal-content,
 .ant-drawer-content {
   background: var(--surface) !important;
@@ -278,7 +289,7 @@
 .ant-modal-header {
   background: transparent !important;
   border-bottom: 1px solid var(--border) !important;
-  padding: 18px 24px 14px !important;
+  padding: 16px 24px !important;
   margin-bottom: 0 !important;
 }
 
@@ -287,7 +298,7 @@
 }
 
 .ant-modal-footer {
-  padding: 14px 24px 18px !important;
+  padding: 16px 24px !important;
   border-top: 1px solid var(--border) !important;
   margin-top: 0 !important;
 }
@@ -295,7 +306,7 @@
 .ant-drawer-header {
   background: transparent !important;
   border-bottom: 1px solid var(--border) !important;
-  padding: 18px 24px !important;
+  padding: 16px 24px !important;
 }
 
 .ant-drawer-body {
@@ -307,8 +318,8 @@
   color: var(--text) !important;
   font-family: var(--font-sans) !important;
   font-weight: 600 !important;
-  font-size: 17px !important;
-  letter-spacing: -0.02em !important;
+  font-size: 15px !important;
+  letter-spacing: -0.01em !important;
 }
 
 .ant-modal-close,
@@ -316,16 +327,16 @@
   color: var(--text-3) !important;
   width: 28px !important;
   height: 28px !important;
-  border-radius: 50% !important;
+  border-radius: var(--r-sm) !important;
   display: grid !important;
   place-items: center !important;
-  transition: all 0.15s var(--ease) !important;
+  transition: all 0.12s var(--ease) !important;
 }
 
 .ant-modal-close:hover,
 .ant-drawer-close:hover {
   color: var(--text) !important;
-  background: rgba(0, 0, 0, 0.06) !important;
+  background: var(--surface-2) !important;
 }
 
 .ant-typography {
@@ -370,8 +381,8 @@
 }
 
 .ant-alert-error {
-  border-color: rgba(255, 59, 48, 0.25) !important;
-  background: rgba(255, 59, 48, 0.05) !important;
+  border-color: var(--red) !important;
+  background: var(--red-soft) !important;
 }
 
 .ant-alert-message {
@@ -389,17 +400,17 @@
 .ant-tree-treenode {
   padding: 2px 6px !important;
   border-radius: var(--r-sm) !important;
-  transition: background 0.15s var(--ease);
+  transition: background 0.12s var(--ease);
 }
 
 .ant-tree-treenode:hover {
-  background: rgba(0, 0, 0, 0.04);
+  background: var(--surface-2);
 }
 
 .ant-tree-checkbox-inner {
-  background: #ffffff !important;
+  background: var(--surface) !important;
   border-color: var(--border-3) !important;
-  border-radius: 4px !important;
+  border-radius: var(--r-sm) !important;
 }
 
 .ant-tree-checkbox-checked .ant-tree-checkbox-inner {
@@ -432,7 +443,7 @@
   font-weight: 400 !important;
   letter-spacing: -0.01em !important;
   color: #fafafa !important;
-  padding: 5px 8px !important;
+  padding: 4px 8px !important;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18) !important;
 }
 
@@ -467,7 +478,7 @@
 .ant-popover-inner-content,
 .ant-popconfirm-inner-content {
   color: var(--text-2) !important;
-  padding: 12px 14px !important;
+  padding: 12px 16px !important;
 }
 
 /* Popconfirm 内容排版 — 图标/描述/按钮与卡片同一套字色与间距 */
@@ -481,7 +492,7 @@
 .ant-popconfirm-description {
   color: var(--text-2) !important;
   font-size: 12px !important;
-  margin-top: 3px !important;
+  margin-top: 4px !important;
 }
 
 .ant-popconfirm-buttons {
@@ -525,7 +536,7 @@
 }
 
 .ant-dropdown-menu-item-danger:hover {
-  background: var(--red-glow) !important;
+  background: var(--red-soft) !important;
   color: var(--red) !important;
 }
 
@@ -539,15 +550,15 @@
   border-radius: 50% !important;
 }
 
-/* Switch — Apple toggle */
+/* Switch — 扁平轨道，手柄无阴影；开启态用唯一强调蓝 */
 .ant-switch {
-  background: rgba(120, 120, 128, 0.32) !important;
+  background: var(--surface-3) !important;
   border-radius: var(--r-pill) !important;
   transition: background 0.2s var(--ease) !important;
 }
 
 .ant-switch-checked {
-  background: var(--green) !important;
+  background: var(--blue) !important;
 }
 
 .ant-switch-checked .ant-switch-inner {
@@ -555,7 +566,7 @@
 }
 
 .ant-switch-handle::before {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2) !important;
+  box-shadow: none !important;
 }
 
 /* Empty */
@@ -603,19 +614,19 @@
 }
 
 /* ========================================================
-   Page-load staggered reveals
+   Entrance — 纯 opacity 短渐入，无位移无交错
    ======================================================== */
-@keyframes fade-down {
-  from { opacity: 0; transform: translateY(-8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes fade-right {
-  from { opacity: 0; transform: translateX(-8px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
 @keyframes fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

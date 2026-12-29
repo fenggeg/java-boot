@@ -37,9 +37,9 @@ function toTreeData(modules: ScannedModule[]): TreeDataNode[] {
       <span
         style={{
           color: m.already_added
-            ? "#aeaeb2"
+            ? "var(--text-4)"
             : isService
-            ? "#1d1d1f"
+            ? "var(--text)"
             : "var(--text-3)",
         }}
       >
@@ -67,7 +67,7 @@ function toTreeData(modules: ScannedModule[]): TreeDataNode[] {
       icon: isService ? (
         <File size={14} />
       ) : (
-        <Folder size={14} style={{ color: "#ff9500" }} />
+        <Folder size={14} style={{ color: "var(--text-3)" }} />
       ),
       children:
         m.children.length > 0
@@ -278,7 +278,7 @@ export default function AddProjectModal({
               marginBottom: 8,
               padding: "6px 10px",
               background: "var(--surface-2)",
-              borderRadius: 6,
+              borderRadius: "var(--r-md)",
               border: "1px solid var(--border)",
             }}
           >
@@ -314,7 +314,7 @@ export default function AddProjectModal({
               maxHeight: 340,
               overflow: "auto",
               border: "1px solid var(--border)",
-              borderRadius: 6,
+              borderRadius: "var(--r-md)",
               padding: 8,
             }}
           >

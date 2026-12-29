@@ -308,7 +308,7 @@ export default function LogViewer({ serviceId }: Props) {
           }
         />
         {matchCount > 0 && (
-          <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
             <Tooltip title="上一个匹配">
               <button
                 className="icon-btn sm"
@@ -395,12 +395,12 @@ export default function LogViewer({ serviceId }: Props) {
               left: "50%",
               transform: "translateX(-50%)",
               zIndex: 10,
-              background: "rgba(255, 159, 0, 0.15)",
-              border: "1px solid rgba(255, 159, 0, 0.5)",
-              color: "#ff9500",
+              background: "var(--orange-soft)",
+              border: "1px solid var(--orange)",
+              color: "var(--orange)",
               fontSize: 12,
-              padding: "3px 12px",
-              borderRadius: 12,
+              padding: "4px 12px",
+              borderRadius: "var(--r-sm)",
               pointerEvents: "none",
               fontFamily: "var(--font-sans)",
             }}

@@ -178,7 +178,7 @@ export default function DependencyGraphModal({ open, project, onClose }: Props) 
                   refY="3"
                   orient="auto"
                 >
-                  <path d="M0,0 L7,3 L0,6 Z" fill="var(--text-4, #999)" />
+                  <path d="M0,0 L7,3 L0,6 Z" style={{ fill: "var(--text-4)" }} />
                 </marker>
               </defs>
               {/* 依赖连线：从依赖节点底部 → 依赖者顶部 */}
@@ -195,8 +195,8 @@ export default function DependencyGraphModal({ open, project, onClose }: Props) 
                   <path
                     key={i}
                     d={`M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`}
-                    stroke="var(--text-4, #999)"
-                    strokeWidth={1.2}
+                    style={{ stroke: "var(--text-4)" }}
+                    strokeWidth={1}
                     fill="none"
                     markerEnd="url(#dep-arrow)"
                     opacity={0.7}
@@ -217,23 +217,22 @@ export default function DependencyGraphModal({ open, project, onClose }: Props) 
                         y={n.y + 8}
                         width={NODE_W}
                         height={NODE_H}
-                        rx={8}
-                        fill="var(--bg-2, rgba(127,127,127,.06))"
-                        stroke={meta.dot}
-                        strokeWidth={1.2}
+                        rx={6}
+                        style={{ fill: "var(--surface-2)", stroke: meta.dot }}
+                        strokeWidth={1}
                       />
                       <circle
                         cx={n.x + 14}
                         cy={n.y + 8 + NODE_H / 2}
                         r={4}
-                        fill={meta.dot}
+                        style={{ fill: meta.dot }}
                       />
                       <text
                         x={n.x + 26}
                         y={n.y + 8 + NODE_H / 2 + 4}
                         fontSize={12}
-                        fill="var(--text-1, #333)"
                         style={{
+                          fill: "var(--text)",
                           userSelect: "none",
                           pointerEvents: "none",
                         }}

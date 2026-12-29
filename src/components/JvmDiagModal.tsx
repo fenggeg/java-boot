@@ -128,8 +128,8 @@ export default function JvmDiagModal({ open, service, onClose }: Props) {
         style={{
           maxHeight: 420,
           overflow: "auto",
-          background: "var(--bg-2, rgba(127,127,127,.08))",
-          borderRadius: 8,
+          background: "var(--surface-2)",
+          borderRadius: "var(--r-md)",
           padding: 12,
           fontSize: 12,
           lineHeight: 1.55,

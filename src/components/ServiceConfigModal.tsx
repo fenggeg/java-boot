@@ -204,7 +204,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
           <Input placeholder="服务显示名" />
         </Form.Item>
 
-        <Divider style={{ marginTop: 4, marginBottom: 16 }}>JVM 内存</Divider>
+        <Divider style={{ marginTop: 16, marginBottom: 12 }}>JVM 内存</Divider>
 
         <Form.Item label="内存档位">
           <Segmented
@@ -216,7 +216,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
                 label: (
                   <span style={{ display: "inline-flex", flexDirection: "column", lineHeight: 1.1, minWidth: 56, alignItems: "center" }}>
                     <span>{p.label}</span>
-                    <span style={{ fontSize: 10, opacity: 0.6 }}>{p.xms}/{p.xmx}m</span>
+                    <span style={{ fontSize: 11, opacity: 0.6 }}>{p.xms}/{p.xmx}m</span>
                   </span>
                 ),
                 value: String(i),
@@ -225,14 +225,14 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
                 label: (
                   <span style={{ display: "inline-flex", flexDirection: "column", lineHeight: 1.1, minWidth: 56, alignItems: "center" }}>
                     <span>自定义</span>
-                    <span style={{ fontSize: 10, opacity: 0.6 }}>手动</span>
+                    <span style={{ fontSize: 11, opacity: 0.6 }}>手动</span>
                   </span>
                 ),
                 value: "-1",
               },
             ]}
           />
-          <div style={{ marginTop: 6, fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-3)", letterSpacing: "0.04em" }}>
+          <div style={{ marginTop: 6, fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-3)", letterSpacing: "0.04em" }}>
             {cfg.memMode >= 0
               ? `${MEM_PRESETS[cfg.memMode]!.desc} · -Xms${MEM_PRESETS[cfg.memMode]!.xms}m -Xmx${MEM_PRESETS[cfg.memMode]!.xmx}m`
               : "手动指定初始 / 最大堆内存"}
@@ -262,7 +262,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
           </div>
         )}
 
-        <Divider style={{ marginTop: 16, marginBottom: 16 }}>服务配置</Divider>
+        <Divider style={{ marginTop: 16, marginBottom: 12 }}>服务配置</Divider>
 
         {/* 开发快速启动 */}
         <div
@@ -287,7 +287,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
                 <span style={{ marginLeft: 6, color: "var(--text-3)", cursor: "help", fontSize: 11 }}>?</span>
               </Tooltip>
             </div>
-            <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--text-3)", letterSpacing: "0.04em" }}>
+            <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-3)", letterSpacing: "0.04em" }}>
               TieredStopAtLevel=1 · AlwaysPreTouch · jmx=false · devtools.restart=false
             </div>
           </div>
@@ -311,7 +311,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
           />
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 13, color: "var(--text)" }}>服务端口</div>
-            <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--text-3)", letterSpacing: "0.04em" }}>
+            <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-3)", letterSpacing: "0.04em" }}>
               -Dserver.port · 关闭则使用 application.yml 中的默认值
             </div>
           </div>
@@ -348,7 +348,7 @@ export default function ServiceConfigModal({ service, onClose, onSaved }: Props)
                 <span style={{ marginLeft: 6, color: "var(--text-3)", cursor: "help", fontSize: 11 }}>?</span>
               </Tooltip>
             </div>
-            <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--text-3)", letterSpacing: "0.04em" }}>
+            <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-3)", letterSpacing: "0.04em" }}>
               -agentlib:jdwp · {cfg.debugCfg.suspend ? "启动时挂起等待" : "不等待，立即启动"}
             </div>
           </div>

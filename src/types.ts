@@ -245,14 +245,15 @@ export interface MavenInfo {
   version: string;
 }
 
+/** dot 为 CSS 变量，随明暗主题切换；须经 style 属性应用（SVG presentation attribute 不支持 var()） */
 export const STATUS_META: Record<
   ServiceStatus,
   { label: string; color: string; dot: string; live?: boolean }
 > = {
-  stopped: { label: "已停止", color: "default", dot: "#a3a3a3" },
-  starting: { label: "启动中", color: "processing", dot: "#d97706", live: true },
-  running: { label: "运行中", color: "success", dot: "#16a34a", live: true },
-  recompiling: { label: "重新编译中", color: "processing", dot: "#d97706", live: true },
-  error: { label: "异常", color: "error", dot: "#dc2626", live: true },
-  stopping: { label: "停止中", color: "processing", dot: "#d97706", live: true },
+  stopped: { label: "已停止", color: "default", dot: "var(--text-4)" },
+  starting: { label: "启动中", color: "processing", dot: "var(--orange)", live: true },
+  running: { label: "运行中", color: "success", dot: "var(--green)", live: true },
+  recompiling: { label: "重新编译中", color: "processing", dot: "var(--orange)", live: true },
+  error: { label: "异常", color: "error", dot: "var(--red)", live: true },
+  stopping: { label: "停止中", color: "processing", dot: "var(--orange)", live: true },
 };

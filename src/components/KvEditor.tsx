@@ -89,7 +89,7 @@ export default function KvEditor<T extends KvEntry>({
                 size="small"
                 type="text"
                 onClick={() => patch(item.id, { secret: !item.secret })}
-                style={{ flexShrink: 0, padding: "0 6px", color: item.secret ? "var(--amber, #d97706)" : "var(--text-4)" }}
+                style={{ flexShrink: 0, padding: "0 6px", color: item.secret ? "var(--orange)" : "var(--text-4)" }}
                 aria-label="切换敏感值"
               >
                 <Lock size={13} />
@@ -107,7 +107,7 @@ export default function KvEditor<T extends KvEntry>({
           </Button>
         </div>
       ))}
-      <Button size="small" type="dashed" block onClick={add} style={{ marginTop: 2 }}>
+      <Button size="small" type="dashed" block onClick={add} style={{ marginTop: 4 }}>
         <Plus size={12} /> {addText}
       </Button>
     </div>

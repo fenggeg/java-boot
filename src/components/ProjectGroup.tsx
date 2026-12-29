@@ -142,7 +142,7 @@ export default function ProjectGroup({
               );
             }
             return (
-              <div key={sid} style={{ marginBottom: 6, color: "#888" }}>
+              <div key={sid} style={{ marginBottom: 6, color: "var(--text-3)" }}>
                 <span style={{ fontWeight: 500 }}>{name}：</span>未找到 jar 产物
               </div>
             );

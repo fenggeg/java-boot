@@ -176,7 +176,7 @@ export default function TopBar({ onOpenSettings }: Props) {
             cancelButtonProps={{ size: "small" }}
             placement="bottomRight"
           >
-            <Button size="small" danger icon={<Stop size={13} />}>
+            <Button danger icon={<Stop size={14} />}>
               停止全部
             </Button>
           </Popconfirm>
@@ -193,7 +193,7 @@ export default function TopBar({ onOpenSettings }: Props) {
             {themeMode === "light" ? (
               <Moon size={15} style={{ color: hoverTheme ? "var(--blue)" : undefined }} />
             ) : (
-              <Sun size={15} style={{ color: hoverTheme ? "#ffd60a" : undefined }} />
+              <Sun size={15} style={{ color: hoverTheme ? "var(--blue)" : undefined }} />
             )}
           </button>
         </Tooltip>

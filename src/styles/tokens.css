@@ -12,8 +12,6 @@
   --surface-2: #f5f5f5;
   --surface-3: #ebebeb;
   --surface-hi: #d4d4d4;
-  /* solid stand-in for old frosted surface (no backdrop-filter) */
-  --surface-blur: #ffffff;
 
   /* —— Borders (solid hairlines) —— */
   --border: #e5e5e5;
@@ -30,29 +28,22 @@
   --blue: #0070f3;
   --blue-hover: #0060d1;
   --blue-pressed: #0050b3;
-  --blue-glow: rgba(0, 112, 243, 0.12);
+  --blue-soft: rgba(0, 112, 243, 0.12);
 
-  /* —— Status (semantic only) —— */
+  /* —— Status (semantic only; *-soft = 淡色状态底，非光晕) —— */
   --green: #16a34a;
-  --green-glow: rgba(22, 163, 74, 0.12);
+  --green-soft: rgba(22, 163, 74, 0.12);
   --orange: #d97706;
-  --orange-glow: rgba(217, 119, 6, 0.12);
+  --orange-soft: rgba(217, 119, 6, 0.12);
   --red: #dc2626;
-  --red-glow: rgba(220, 38, 38, 0.12);
+  --red-hover: #b91c1c;
+  --red-pressed: #991b1b;
+  --red-soft: rgba(220, 38, 38, 0.12);
   --purple: #7c3aed;
-  --purple-glow: rgba(124, 58, 237, 0.12);
+  --purple-soft: rgba(124, 58, 237, 0.12);
   --cyan: #0891b2;
-  --cyan-glow: rgba(8, 145, 178, 0.12);
+  --cyan-soft: rgba(8, 145, 178, 0.12);
   --teal: #0d9488;
-
-  /* legacy aliases */
-  --lime: var(--green);
-  --lime-dim: #15803d;
-  --lime-glow: var(--green-glow);
-  --amber: var(--orange);
-  --amber-glow: var(--orange-glow);
-  --violet: var(--purple);
-  --violet-glow: var(--purple-glow);
 
   /* —— Type —— */
   --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei",
@@ -74,13 +65,19 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.08);
   --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.12);
-  --shadow-focus: 0 0 0 3px var(--blue-glow);
+  --shadow-focus: 0 0 0 3px var(--blue-soft);
+
+  /* —— Scrollbars —— */
+  --scrollbar: rgba(0, 0, 0, 0.18);
+  --scrollbar-hover: rgba(0, 0, 0, 0.3);
+
+  /* —— Log search highlight —— */
+  --highlight: rgba(0, 112, 243, 0.15);
 
   /* —— Motion —— */
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
-  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* —— Dark —— */
@@ -91,7 +88,6 @@
   --surface-2: #1a1a1a;
   --surface-3: #262626;
   --surface-hi: #404040;
-  --surface-blur: #111111;
 
   --border: #262626;
   --border-2: #404040;
@@ -105,23 +101,30 @@
   --blue: #3291ff;
   --blue-hover: #5aa3ff;
   --blue-pressed: #1a7ae6;
-  --blue-glow: rgba(50, 145, 255, 0.18);
+  --blue-soft: rgba(50, 145, 255, 0.18);
 
   --green: #22c55e;
-  --green-glow: rgba(34, 197, 94, 0.15);
+  --green-soft: rgba(34, 197, 94, 0.15);
   --orange: #f59e0b;
-  --orange-glow: rgba(245, 158, 11, 0.15);
+  --orange-soft: rgba(245, 158, 11, 0.15);
   --red: #ef4444;
-  --red-glow: rgba(239, 68, 68, 0.15);
+  --red-hover: #f87171;
+  --red-pressed: #dc2626;
+  --red-soft: rgba(239, 68, 68, 0.15);
   --purple: #a78bfa;
-  --purple-glow: rgba(167, 139, 250, 0.15);
+  --purple-soft: rgba(167, 139, 250, 0.15);
   --cyan: #22d3ee;
-  --cyan-glow: rgba(34, 211, 238, 0.15);
+  --cyan-soft: rgba(34, 211, 238, 0.15);
   --teal: #2dd4bf;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.5);
+
+  --scrollbar: #3a3a3a;
+  --scrollbar-hover: #525252;
+
+  --highlight: rgba(50, 145, 255, 0.22);
 }
 
 * {

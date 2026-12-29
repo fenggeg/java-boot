@@ -206,7 +206,7 @@ export default function App() {
         closable: true,
         label: (
           <span
-            style={{ display: "flex", alignItems: "center", gap: 7 }}
+            style={{ display: "flex", alignItems: "center", gap: 8 }}
             onContextMenu={(e) => handleContextMenu(e, s.id)}
           >
             <span
